@@ -46,6 +46,14 @@ graph TD
     F --> A
 ```
 
+1: Friendly units observe an attacking enemy.
+2: Friendly units cant communicate so when one unit see the enemy it can not tell other friendly units about it.
+3: Friendly units can either shout, run to the other friendly units or engage the enemy by themself.
+4: If friendly units survive, they earn XP
+5: XP can be used to research better communications
+6: When a tech is researched a unit can be equiped with the tech, gaining other ways to communicate.
+7: After a cooldown the enemy attacks again and is leveling up, some level they gains EW abilities.
+
 ### Moment-to-moment (seconds–minutes)
 Monitor the live network overlay → an alert fires (node destroyed, jammer activated, video feed stuttering at the CP) → triage → act (drop a relay, hop a frequency, re-prioritize traffic) → confirm the fix propagates. Feedback is immediate and legible: links change color/thickness, service panels show uptime and quality bars.
 
@@ -101,6 +109,15 @@ Applied here:
 | M1 — Vertical slice | 1 mission, 3 service types (voice/BFT/video), one jammer event, full HUD + overlay | Playable start-to-finish with legible failure |
 | M2 — Campaign frame | 3 missions, unlock table, procurement, after-action review | The progression spine works |
 | M3 — Content & polish | Full service ladder, spectrum puzzles, art pass, audio | — |
+
+---
+
+## 7. Research tree
+
+| Level | VHF | UHF | HF | Satcom | LTE |
+|---|---|---|---|---|---|
+| 1 | Old VHF | Old UHF | Old HF | GEO | 3G |
+| 2 | New VHF | New UHF | New HF | LEO | 3.5G |
 
 ---
 
