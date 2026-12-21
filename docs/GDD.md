@@ -70,13 +70,17 @@ graph TD
 ```
 
 ### Moment-to-moment (seconds–minutes)
-Monitor the live network overlay → an alert fires (node destroyed, jammer activated, video feed stuttering at the CP) → triage → act (drop a relay, hop a frequency, re-prioritize traffic) → confirm the fix propagates. Feedback is immediate and legible: links change color/thickness, service panels show uptime and quality bars.
+The escalation loop's atomic cycle, replayed every encounter: a friendly unit makes first contact with the attacker, and with no comms the spotter cannot share what it saw. You choose how the warning travels — **shout** (only units within voice range hear it), **run** (carry the warning on foot to the other units), or **engage** the enemy alone. Then it survives, and surviving earns XP to spend on better communications.
+
+Feedback is immediate and legible: voice range and link quality are visible on the world overlay, and the unit that just survived is clearly the one that earned the XP.
 
 ### Mission loop (15–30 min)
-A mission = a battalion operation with **service contracts**: e.g. *"Assault phase 0600–0900: keep voice net ≥95% uptime, BFT fresh (<5 s latency), one UAV feed to the TOC."* You inherit the starting network (or build it during a prep phase with limited time and budget), then survive escalating events: terrain masking, enemy EW jamming, node attrition, weather, spectrum congestion from adjacent units, battery drain. Score = uptime/quality per service; meeting targets improves the operation's outcome (an abstracted combat result shown after the mission).
+A mission is a sequence of these cycles under one escalation rule: after a **cooldown**, the enemy attacks again, leveled up — and at a level threshold it gains **EW abilities** (jamming and degradation fields). XP from the wave's survivors is spent during the fight or between waves on the **research tree** (§7), then the researched tech is **equipped onto units**, which is what grants them new ways to communicate — the only way to widen the net against a smarter enemy.
+
+Mission outcome follows the survival rule: friendly units surviving the enemy wave is success; losing all friendly units fails the operation. The after-action review shows which unit was lost, which contact went unshared, and which research was affordable at the time.
 
 ### Campaign loop (hours)
-Battalion operations escalate across missions. Success earns budget and reputation; HQ **unlocks new service contracts** (the progression spine):
+The same loop runs one level up. Each mission's survivors and earned XP build the battalion's communications; the campaign is the sequence of escalating enemy waves, research spend, and equipping that keeps the net one step ahead of the enemy's EW. Campaign success earns budget and reputation, and HQ **unlocks new service contracts** (the progression spine):
 
 | Phase | Services demanded | New pressure |
 |---|---|---|
@@ -86,7 +90,7 @@ Battalion operations escalate across missions. Success earns budget and reputati
 | 4. Contested spectrum | + Frequency hopping, anti-jam, redundant routes | Enemy EW, spectrum allocation puzzles |
 | 5. Networked brigade | + Secure nets, QoS policy, cyber hardening | Everything at once; prioritize or lose |
 
-Between missions: procurement (buy/build relay kits, antennas), doctrine upgrades (better radios, automated routing), and after-action review showing exactly which service failed and why — teaching, not just scoring.
+Between missions: spend earned XP on the research tree (§7), equip researched tech onto units, and review the after-action report — which unit was lost, which contact went unshared, which research was affordable at the time. Teaching, not just scoring.
 
 ### Fail & win states
 - **Mission:** Friendly units survive a enemy wave → success tier. All friendly units dies → operation fails.
