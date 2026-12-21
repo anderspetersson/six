@@ -105,7 +105,7 @@ Applied here:
 
 | # | Scope | Exit criterion |
 |---|---|---|
-| M0 — Prototype | Flat map, 2–3 nodes, place relay, connect a voice call across terrain with LOS/path-loss; tick HUD | "Can I feel the core decision in 5 minutes?" |
+| M0 — Prototype | Flat map, 2–3 squads, no, enemy AI. |
 | M1 — Vertical slice | 1 mission, 3 service types (voice/BFT/video), one jammer event, full HUD + overlay | Playable start-to-finish with legible failure |
 | M2 — Campaign frame | 3 missions, unlock table, procurement, after-action review | The progression spine works |
 | M3 — Content & polish | Full service ladder, spectrum puzzles, art pass, audio | — |
@@ -114,11 +114,24 @@ Applied here:
 
 ## 7. Research tree
 
+### 7.1 Communications
+
 | Level | VHF | UHF | HF | Satcom | LTE |
 |---|---|---|---|---|---|
 | 1 | Old VHF | Old UHF | Old HF | GEO | 3G |
 | 2 | New VHF | New UHF | New HF | LEO | 3.5G |
 | 3 | New VHF with relay | Mesh UHF | HF with ALE | Star LEO  | 4G |
+
+### 7.2 Services
+
+| Level | Service
+|---|---|---|---|---|---|
+| 1 | Voice
+| 2 | BFT
+| 3 | Plans / Orders
+| 4 | Digital Fires
+| 5 | Digital ISR
+
 
 ---
 
