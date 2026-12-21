@@ -52,11 +52,13 @@ The project is a Cargo package (see `Cargo.toml`); toolchain is Rust
 Run all three, in order:
 
 ```
-cargo fmt --check          # defined by Cargo.toml package + rustfmt component
+cargo fmt                  # defined by Cargo.toml package + rustfmt component
 cargo clippy -- -D warnings # defined by Cargo.toml package + clippy component
 cargo test                  # defined by Cargo.toml package; no tests exists yet, that is OK
 ```
 
+- `cargo fmt` should run cleanly. If it reports issues, fix them and
+  re-run until `cargo fmt` exits with no output.
 - Any failure: do NOT push. Fix only trivial issues within the merged
   changes (re-running the failed check afterward); pause and report on
   anything unclear or outside the merged changes. State plainly that the

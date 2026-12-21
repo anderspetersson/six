@@ -29,7 +29,12 @@ pub struct SimClock {
 
 impl Default for SimClock {
     fn default() -> Self {
-        Self { tick: 0, running: true, speed: 1.0, accumulated: 0.0 }
+        Self {
+            tick: 0,
+            running: true,
+            speed: 1.0,
+            accumulated: 0.0,
+        }
     }
 }
 
@@ -88,7 +93,11 @@ fn hud(mut contexts: EguiContexts, clock: Res<SimClock>) {
     egui::Panel::top("top_bar").show(&mut ui, |ui| {
         ui.horizontal(|ui| {
             ui.monospace(format!("tick {}", clock.tick));
-            ui.monospace(if clock.running { "running" } else { "PAUSED [space]" });
+            ui.monospace(if clock.running {
+                "running"
+            } else {
+                "PAUSED [space]"
+            });
             ui.separator();
             ui.monospace("budget 0");
         });

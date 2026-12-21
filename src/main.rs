@@ -4,7 +4,5 @@ use bevy::prelude::*;
 use six::SixPlugin;
 
 fn main() {
-    App::new()
-        .add_plugins(SixPlugin)
-        .run();
+    App::new().add_plugins(SixPlugin).run();
 }
