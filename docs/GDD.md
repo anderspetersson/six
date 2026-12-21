@@ -118,6 +118,7 @@ Applied here:
 |---|---|---|---|---|---|
 | 1 | Old VHF | Old UHF | Old HF | GEO | 3G |
 | 2 | New VHF | New UHF | New HF | LEO | 3.5G |
+| 3 | New VHF with relay | Mesh UHF | HF with ALE | Star LEO  | 4G |
 
 ---
 
