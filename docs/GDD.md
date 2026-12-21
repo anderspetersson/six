@@ -34,25 +34,40 @@
 
 ## 3. Gameplay Loop
 
+The same escalation runs one level down: a squad makes first contact with no way to share it, and the only way to build better communications is to survive contact and spend what you earn on it.
+
+<!---
+-1: Friendly units observe an attacking enemy.
+-2: Friendly units cant communicate so when one unit see the enemy it can not tell other friendly units about it.
+-3: Friendly units can either shout, run to the other friendly units or engage the enemy by themself.
+-4: If friendly units survive, they earn XP
+-5: XP can be used to research better communications
+-6: When a tech is researched a unit can be equiped with the tech, gaining other ways to communicate.
+-7: After a cooldown the enemy attacks again and is leveling up, some level they gains EW abilities.
+-->
+
 ```mermaid
 graph TD
-    A["Watch: network dashboard, alerts, demand forecasts"] --> B["Triage: which service is at risk?"]
-    B --> C["Act: place/relocate nodes, assign frequencies, set routes and QoS priorities"]
-    C --> D["Observe: propagation, interference, load"]
-    D --> E{"QoS targets met?"}
-    E -- "yes" --> F["Reputation, budget, new contracts"]
-    E -- "no" --> G["Incident: units degrade, mission penalty"]
-    G --> B
-    F --> A
+    A["Enemy attacks: a friendly unit observes the attacker"]
+    A --> B["No comms: the spotter cannot tell the other friendly units"]
+    B --> C{"How to respond?"}
+    C -- "Shout" --> D["Warn only units within voice range"]
+    C -- "Run" --> E["Carry the warning on foot to the other units"]
+    C -- "Engage" --> F["Fight the enemy alone"]
+    D --> G{"Survive?"}
+    E --> G
+    F --> G
+    G -- "no" --> H["Unit lost"]
+    G -- "yes" --> I["Earn XP"]
+    I --> J["Spend XP to research better communications"]
+    J --> K["Equip a unit with the new tech: new ways to communicate"]
+    K --> L["Cooldown: the enemy attacks again, leveled up"]
+    H --> L
+    L --> M{"Enemy level threshold?"}
+    M -- "reached" --> N["Enemy gains EW abilities: jamming and degradation"]
+    M -- "not yet" --> A
+    N --> A
 ```
-
-1: Friendly units observe an attacking enemy.
-2: Friendly units cant communicate so when one unit see the enemy it can not tell other friendly units about it.
-3: Friendly units can either shout, run to the other friendly units or engage the enemy by themself.
-4: If friendly units survive, they earn XP
-5: XP can be used to research better communications
-6: When a tech is researched a unit can be equiped with the tech, gaining other ways to communicate.
-7: After a cooldown the enemy attacks again and is leveling up, some level they gains EW abilities.
 
 ### Moment-to-moment (seconds–minutes)
 Monitor the live network overlay → an alert fires (node destroyed, jammer activated, video feed stuttering at the CP) → triage → act (drop a relay, hop a frequency, re-prioritize traffic) → confirm the fix propagates. Feedback is immediate and legible: links change color/thickness, service panels show uptime and quality bars.
@@ -74,7 +89,7 @@ Battalion operations escalate across missions. Success earns budget and reputati
 Between missions: procurement (buy/build relay kits, antennas), doctrine upgrades (better radios, automated routing), and after-action review showing exactly which service failed and why — teaching, not just scoring.
 
 ### Fail & win states
-- **Mission:** all contract targets met → success tier (gold/silver/bronze by margin). Any critical service (e.g., voice to the maneuver companies) blackout during an objective window → operation fails.
+- **Mission:** Friendly units survive a enemy wave → success tier. All friendly units dies → operation fails.
 - **Campaign:** no hard fail; poor performance constrains budget and delays unlocks, creating a soft difficulty spiral the player can climb out of.
 
 ---
@@ -105,10 +120,10 @@ Applied here:
 
 | # | Scope | Exit criterion |
 |---|---|---|
-| M0 — Prototype | Flat map, 2–3 squads, no, enemy AI. |
-| M1 — Vertical slice | 1 mission, 3 service types (voice/BFT/video), one jammer event, full HUD + overlay | Playable start-to-finish with legible failure |
-| M2 — Campaign frame | 3 missions, unlock table, procurement, after-action review | The progression spine works |
-| M3 — Content & polish | Full service ladder, spectrum puzzles, art pass, audio | — |
+| M0 — Prototype | Flat map, 2–3 squads, no enemy AI. |
+| M1 — Prototype | 1 mission, 2-3 squads, one enemy AI, full HUD + overlay | Playable start-to-finish with legible failure |
+| M2 — Research tree | 1 mission, research tree, XP earned, procurement |
+| M3 — Evolved enemy | The enemy gets harder and harder to beat, gains EW abilities |
 
 ---
 
@@ -125,7 +140,7 @@ Applied here:
 ### 7.2 Services
 
 | Level | Service
-|---|---|---|---|---|---|
+|---|---|
 | 1 | Voice
 | 2 | BFT
 | 3 | Plans / Orders
