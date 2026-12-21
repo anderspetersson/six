@@ -1,0 +1,113 @@
+# Six — Game Design Document (Draft v0.1)
+
+*Working title: **Six** (after the S6). Alternatives: "Net Watch", "Signal Order".*
+
+## 1. Overview
+
+**Six** is a systems-driven management/simulation game built in Bevy. You are the **S6 (signal officer) of a mechanized battalion**. Your job: keep the battalion talking, tracking, and seeing. The game begins with a single service — voice radio — and, as the battalion's operations grow, HQ demands more: data links, video feeds, secure networks, jam-resistant comms. Each new service is a new contract with new bandwidth, latency, and resilience requirements, and the communication network you build must serve all of them at once.
+
+**Fantasy:** you're not the one shooting; you're the one making sure everyone else can coordinate. Every failure downstream (a strike called off, a unit going dark) traces back to your network.
+
+**Art style:** low-poly, flat-shaded, blocky city-builder aesthetic (reference: angled top-down camera, sage/khaki/sand pastel palette, untextured geometry, dense information HUD) — applied to a stylized battlefield instead of a city.
+
+### Pillars
+1. **The network is the game.** Everything fun comes from topology, capacity, and failure — not from controlling units.
+2. **Readable systems.** Signal quality, interference, and demand must be visible at a glance on the world and in the HUD.
+3. **Escalating complexity, constant clarity.** New services add layers, but the UI never hides *why* something broke.
+
+---
+
+## 2. Tech
+
+| Area | Choice | Notes |
+|---|---|---|
+| Engine | **Bevy** (current stable, ECS-based) | Rust; all game logic as systems over ECS. |
+| Simulation | **Deterministic fixed tick**, pausable, optionally sped up | The "tick" readout in the reference HUD becomes a real feature: deterministic ticks enable replays, undo of placements, and later async multiplayer. Network sim is a pure function of (topology, spectrum assignment, environment, events). |
+| Network model | **Graph in ECS**: entities = nodes (radios, relays, antennas, servers), components carry links (edges) with bandwidth/latency/integrity; a `SignalSim` system propagates per-service demands through the graph each tick | Terrain path-loss computed from a heightmap into a precomputed cost grid; jamming is a volumetric "degradation field" added to the grid. |
+| Rendering | `bevy_pbr`, roughness 1.0, flat shading, no textures, per-biome pastel palettes | Low-poly blocky meshes; comms overlay rendered as emissive node/link geometry + arc lines above the world. Outline pass (`bevy_mod_outline` or custom) for selection. Angled top-down camera (perspective, ~55°), pan/zoom; optional "plan view" toggle matching the reference screenshot. |
+| UI | `bevy_ui` for the game HUD; `bevy_egui` for debug overlays and the dev tooling panel | HUD mirrors the reference: top bar (budget, tick, clock), right-side scrolling service/contract list, bottom tool palette. |
+| Physics | None required for v1 | Rapier only if we later add physical projectiles/EMP effects; the signal sim is graph-based, not raycast. |
+| Assets | `bevy_asset` + hot reload | Meshes authored in Blender, exported glTF; palettes as materials. |
+| Tooling | `bevy-inspector-egui`, custom "net analyser" debug view | Needed because the sim's failures must be diagnosable by the dev, let alone the player. |
+
+---
+
+## 3. Gameplay Loop
+
+```mermaid
+graph TD
+    A["Watch: network dashboard, alerts, demand forecasts"] --> B["Triage: which service is at risk?"]
+    B --> C["Act: place/relocate nodes, assign frequencies, set routes and QoS priorities"]
+    C --> D["Observe: propagation, interference, load"]
+    D --> E{"QoS targets met?"}
+    E -- "yes" --> F["Reputation, budget, new contracts"]
+    E -- "no" --> G["Incident: units degrade, mission penalty"]
+    G --> B
+    F --> A
+```
+
+### Moment-to-moment (seconds–minutes)
+Monitor the live network overlay → an alert fires (node destroyed, jammer activated, video feed stuttering at the CP) → triage → act (drop a relay, hop a frequency, re-prioritize traffic) → confirm the fix propagates. Feedback is immediate and legible: links change color/thickness, service panels show uptime and quality bars.
+
+### Mission loop (15–30 min)
+A mission = a battalion operation with **service contracts**: e.g. *"Assault phase 0600–0900: keep voice net ≥95% uptime, BFT fresh (<5 s latency), one UAV feed to the TOC."* You inherit the starting network (or build it during a prep phase with limited time and budget), then survive escalating events: terrain masking, enemy EW jamming, node attrition, weather, spectrum congestion from adjacent units, battery drain. Score = uptime/quality per service; meeting targets improves the operation's outcome (an abstracted combat result shown after the mission).
+
+### Campaign loop (hours)
+Battalion operations escalate across missions. Success earns budget and reputation; HQ **unlocks new service contracts** (the progression spine):
+
+| Phase | Services demanded | New pressure |
+|---|---|---|
+| 1. Training | Voice only — simple radio nets | Distance, terrain, dead spots |
+| 2. First contact | Voice + digital messages, blue-force tracking (BFT) | Latency matters now; moving units |
+| 3. Combined arms | + Video (UAV feeds), file transfer | Bandwidth contention; LOS planning |
+| 4. Contested spectrum | + Frequency hopping, anti-jam, redundant routes | Enemy EW, spectrum allocation puzzles |
+| 5. Networked brigade | + Secure nets, QoS policy, cyber hardening | Everything at once; prioritize or lose |
+
+Between missions: procurement (buy/build relay kits, antennas), doctrine upgrades (better radios, automated routing), and after-action review showing exactly which service failed and why — teaching, not just scoring.
+
+### Fail & win states
+- **Mission:** all contract targets met → success tier (gold/silver/bronze by margin). Any critical service (e.g., voice to the maneuver companies) blackout during an objective window → operation fails.
+- **Campaign:** no hard fail; poor performance constrains budget and delays unlocks, creating a soft difficulty spiral the player can climb out of.
+
+---
+
+## 4. Core Systems (design sketches)
+
+- **Signal propagation:** path loss over a cost grid (terrain + buildings); each link computes SNR → integrity → whether a service class can ride it. Voice tolerates low integrity; video does not. This single rule generates most of the game's decisions.
+- **Spectrum:** finite frequency channels per area; assigning the same channel to neighbors causes interference. A light puzzle layer on top of the sim.
+- **Demand:** every unit and HQ node generates traffic per its role (voice calls, position reports, video streams). Demand is the load the network must carry — it grows with mission phase.
+- **Threats:** jamming volumes (degrade a region), kinetic losses (nodes die), weather (attenuation), and *friendly* friction (allied units competing for spectrum) — the last keeps it from being purely adversarial.
+- **QoS policy:** player-set priorities per service; when capacity is short, the network sheds what you didn't protect. Makes triage an active design choice.
+
+---
+
+## 5. Art Direction
+
+From the reference image: **low-poly, blocky, flat-shaded, muted natural palette** (sage greens, khaki, sand, slate), simple extruded geometry with no textures, angled top-down camera, and a dense, dark, information-first HUD with small monospace-ish labels and scrolling lists.
+
+Applied here:
+- **World:** stylized battlefield — blocky farm buildings, hedgerows as low green walls, ribbon roads, fields as flat colored planes. Readable silhouette over realism.
+- **Units:** small blocky vehicle counters (IFVs, trucks) — abstracted, not simulated soldier-by-soldier.
+- **The network overlay is the visual centerpiece:** emissive nodes, arcing link lines colored by quality (green/amber/red), thickness by capacity, pulse animations for active traffic. Jammers render as pulsing dark-red cones.
+- **UI:** dark panels over the 3D world, right-side scrolling contract list (directly analogous to the reference's campaign list), top bar with tick/clock/budget, bottom tool palette.
+
+---
+
+## 6. Milestones
+
+| # | Scope | Exit criterion |
+|---|---|---|
+| M0 — Prototype | Flat map, 2–3 nodes, place relay, connect a voice call across terrain with LOS/path-loss; tick HUD | "Can I feel the core decision in 5 minutes?" |
+| M1 — Vertical slice | 1 mission, 3 service types (voice/BFT/video), one jammer event, full HUD + overlay | Playable start-to-finish with legible failure |
+| M2 — Campaign frame | 3 missions, unlock table, procurement, after-action review | The progression spine works |
+| M3 — Content & polish | Full service ladder, spectrum puzzles, art pass, audio | — |
+
+---
+
+## 7. Open Questions (need your call)
+
+1. **Time model:** fully real-time, or tick-based and pausable (my recommendation — fits Bevy's ECS and the reference's "tick" HUD, and makes the sim teachable)?
+2. **Camera:** fixed angled top-down like the reference, or free-rotating?
+3. **Combat presence:** do enemy units visibly move and threaten nodes, or is combat purely abstracted (off-screen attrition events)?
+4. **Scale of abstraction:** battalion-level only (nodes and staff sections), or do we see companies/platoons as traffic sources on the map?
+5. **Tone:** grounded-modern or slightly stylized/fictional faction?
