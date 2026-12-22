@@ -1,18 +1,20 @@
-//! egui HUD: top bar (clock/tick/speed), right-side squad list, control hints.
-//! M1 replaces the placeholder panels with the full HUD (GDD §2, §5, §6).
+//! egui HUD for M1 (GDD §5): top bar (clock/tick/speed/status), right-side
+//! mission panel (objectives, squads, enemies), bottom hints.
 
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, egui, egui::UiBuilder};
 
+use super::enemy::Enemy;
 use super::world::Squad;
-use super::{TICK_HZ, SimClock};
+use super::{MissionState, MissionStatus, SimClock, TICK_HZ};
 
 pub fn hud(
     mut contexts: EguiContexts,
     mut clock: ResMut<SimClock>,
+    mission: Res<MissionState>,
     squads: Query<&Squad>,
+    enemies: Query<&Enemy>,
 ) {
-
     let Ok(ctx) = contexts.ctx_mut() else {
         return;
     };
@@ -22,6 +24,7 @@ pub fn hud(
         UiBuilder::new().max_rect(ctx.viewport_rect()),
     );
 
+    // Top bar: mission clock, tick, pause/speed, status.
     egui::Panel::top("top_bar").show(&mut ui, |ui| {
         ui.horizontal(|ui| {
             let secs = clock.tick as f64 / TICK_HZ;
@@ -48,30 +51,89 @@ pub fn hud(
                 }
             }
             ui.separator();
-            ui.monospace("M0 prototype — 3 squads, no enemy AI");
+            let status_color = match mission.status {
+                MissionStatus::InProgress => egui::Color32::from_rgb(220, 220, 180),
+                MissionStatus::Success => egui::Color32::from_rgb(120, 220, 120),
+                MissionStatus::Failed => egui::Color32::from_rgb(230, 90, 80),
+            };
+            ui.colored_label(status_color, format!("{:?}", mission.status).to_uppercase());
         });
     });
 
-    egui::Panel::right("squads").show(&mut ui, |ui| {
-        ui.heading("Squads");
+    // Right panel: objectives + squads + enemies.
+    egui::Panel::right("mission").show(&mut ui, |ui| {
+        ui.heading("Mission");
         ui.separator();
+        ui.label("Objective:");
+        ui.monospace("Destroy all enemy units");
+        ui.label(format!(
+            "Squads alive: {}/{}",
+            mission.squads_alive, mission.squads_total
+        ));
+        ui.label(format!("Enemies alive: {}", mission.enemies_alive));
+        ui.separator();
+        ui.heading("Squads");
         egui::ScrollArea::vertical().show(ui, |ui| {
             for squad in &squads {
                 ui.group(|ui| {
-                    ui.strong(squad.name);
+                    let dead = squad.hp <= 0;
+                    ui.strong(format!(
+                        "{}{}",
+                        squad.name,
+                        if dead { " [LOST]" } else { "" }
+                    ));
                     let frac = squad.hp as f32 / squad.max_hp as f32;
-                    ui.add(
-
-                        egui::ProgressBar::new(frac)
-                            .text(format!("{} / {}", squad.hp, squad.max_hp)),
-                    );
+                    ui.add(egui::ProgressBar::new(frac.max(0.0)).text(format!(
+                        "{} / {}",
+                        squad.hp.max(0),
+                        squad.max_hp
+                    )));
                 });
                 ui.add_space(4.0);
             }
         });
+        ui.separator();
+        ui.heading("Enemies");
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            for enemy in &enemies {
+                ui.group(|ui| {
+                    ui.strong(format!("Enemy (hp {}/{})", enemy.hp.max(0), enemy.max_hp));
+                });
+            }
+        });
     });
 
+    // Bottom hints.
     egui::Panel::bottom("hints").show(&mut ui, |ui| {
         ui.monospace("WASD/arrows pan · scroll or Q/E zoom · Space pause");
     });
+
+    // Outcome banner.
+    match mission.status {
+        MissionStatus::Success => {
+            egui::Area::new(egui::Id::new("outcome"))
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, -40.0])
+                .show(&mut ui, |ui| {
+                    ui.set_max_width(360.0);
+                    ui.heading(
+                        egui::RichText::new("MISSION SUCCESS")
+                            .color(egui::Color32::from_rgb(140, 230, 140)),
+                    );
+                    ui.label("All enemy units destroyed.");
+                });
+        }
+        MissionStatus::Failed => {
+            egui::Area::new(egui::Id::new("outcome"))
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, -40.0])
+                .show(&mut ui, |ui| {
+                    ui.set_max_width(360.0);
+                    ui.heading(
+                        egui::RichText::new("MISSION FAILED")
+                            .color(egui::Color32::from_rgb(240, 90, 80)),
+                    );
+                    ui.label("All squads lost.");
+                });
+        }
+        _ => {}
+    }
 }

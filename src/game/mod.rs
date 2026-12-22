@@ -1,10 +1,11 @@
 //! Game plugin and top-level schedule wiring.
 //! Submodules: `world` (map, buildings, squads), `camera` (pan/zoom rig),
-//! `hud` (egui panels). Later milestones add `sim` (fixed-tick rules) and
-//! `net` (graph + signal sim).
+//! `hud` (egui panels), `enemy` (enemy AI), `overlay` (comms visualization).
 
 pub mod camera;
+pub mod enemy;
 pub mod hud;
+pub mod overlay;
 pub mod world;
 
 use bevy::prelude::*;
@@ -15,6 +16,7 @@ pub struct GamePlugin;
 impl Plugin for GamePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<SimClock>()
+            .init_resource::<MissionState>()
             .init_resource::<camera::CameraRig>()
             .add_systems(
                 Startup,
@@ -24,6 +26,7 @@ impl Plugin for GamePlugin {
                     camera::setup_camera,
                     world::spawn_map,
                     world::spawn_squads,
+                    enemy::spawn_enemies,
                 ),
             )
             .add_systems(
@@ -31,6 +34,10 @@ impl Plugin for GamePlugin {
                 (
                     advance_sim_clock,
                     camera::camera_control,
+                    enemy::enemy_ai,
+                    enemy::resolve_combat,
+                    overlay::update_comms_overlay,
+                    check_mission_status,
                 ),
             )
             .add_systems(EguiPrimaryContextPass, hud::hud);
@@ -38,8 +45,6 @@ impl Plugin for GamePlugin {
 }
 
 /// Deterministic simulation clock: ticks at `TICK_HZ`, pausable, speed-adjustable.
-/// Per the GDD (§2), the sim is a pure function of tick history; this resource
-/// is its only mutable state.
 #[derive(Resource)]
 pub struct SimClock {
     pub tick: u64,
@@ -61,6 +66,63 @@ impl Default for SimClock {
 
 /// Simulation tick rate in Hz.
 pub const TICK_HZ: f64 = 10.0;
+
+/// Mission state tracking for M1: win/lose conditions and objectives.
+#[derive(Resource)]
+pub struct MissionState {
+    pub status: MissionStatus,
+    pub squads_alive: usize,
+    pub squads_total: usize,
+    pub enemies_alive: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum MissionStatus {
+    InProgress,
+    Success,
+    Failed,
+}
+
+impl Default for MissionState {
+    fn default() -> Self {
+        Self {
+            status: MissionStatus::InProgress,
+            squads_alive: 0,
+            squads_total: 0,
+            enemies_alive: 0,
+        }
+    }
+}
+
+fn check_mission_status(
+    mut mission: ResMut<MissionState>,
+    squads: Query<&world::Squad>,
+    enemies: Query<&enemy::Enemy>,
+) {
+    if mission.status != MissionStatus::InProgress {
+        return;
+    }
+
+    let alive_squads = squads.iter().filter(|s| s.hp > 0).count();
+    let alive_enemies = enemies.iter().filter(|e| e.hp > 0).count();
+    mission.squads_alive = alive_squads;
+    mission.enemies_alive = alive_enemies;
+
+    if mission.squads_total == 0 {
+        mission.squads_total = squads.iter().count();
+    }
+
+    // Fail condition: all squads eliminated.
+    if alive_squads == 0 {
+        mission.status = MissionStatus::Failed;
+        return;
+    }
+
+    // Success condition: all enemies destroyed (M1: survive the enemy wave).
+    if alive_enemies == 0 {
+        mission.status = MissionStatus::Success;
+    }
+}
 
 fn advance_sim_clock(
     mut clock: ResMut<SimClock>,

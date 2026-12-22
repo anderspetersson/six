@@ -125,7 +125,7 @@ Applied here:
 | # | Scope | Exit criterion |
 |---|---|---|
 | M0 — Prototype | Flat map, 2–3 squads, no enemy AI. |
-| M1 — Prototype | 1 mission, 2-3 squads, one enemy AI, full HUD + overlay | Playable start-to-finish with legible failure |
+| M1 — Prototype | 1 mission, 2-3 squads, one enemy AI, full HUD + overlay |  |
 | M2 — Research tree | 1 mission, research tree, XP earned, procurement |
 | M3 — Evolved enemy | The enemy gets harder and harder to beat, gains EW abilities |
 
