@@ -33,19 +33,7 @@ blockers (failed checks, ambiguous conflicts, unrelated work).
    (the user's git identity is already configured). Never rewrite
    published history.
 
-## 2. Sync with remote
-
-```
-git pull --rebase origin master
-```
-
-- On conflicts: resolve automatically when the intended result is clear.
-  When the intent is ambiguous, pause and report the conflict to the
-  user and wait for their decision. Never silently discard either side's
-  work. Continue the rebase after resolving (`git rebase --continue`),
-  non-interactively.
-
-## 3. Local verification (required before pushing)
+## 2. Local verification (required before pushing)
 
 The project is a Cargo package (see `Cargo.toml`); toolchain is Rust
 1.99.1 with `clippy` and `rustfmt` components installed via rustup.
@@ -59,10 +47,20 @@ cargo test                  # defined by Cargo.toml package; no tests exists yet
 
 - `cargo fmt` should run cleanly. If it reports issues, fix them and
   re-run until `cargo fmt` exits with no output.
-- Any failure: do NOT push. Fix only trivial issues within the merged
-  changes (re-running the failed check afterward); pause and report on
-  anything unclear or outside the merged changes. State plainly that the
-  changes have not merged.
+
+## 3. Sync with remote
+
+```
+git pull --rebase origin master
+```
+
+- On conflicts: resolve automatically when the intended result is clear.
+  When the intent is ambiguous, pause and report the conflict to the
+  user and wait for their decision. Never silently discard either side's
+  work. Continue the rebase after resolving (`git rebase --continue`),
+  non-interactively.
+
+
 
 ## 4. Push and confirm
 
