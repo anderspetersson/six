@@ -26,13 +26,7 @@ impl Plugin for GamePlugin {
                     world::spawn_squads,
                 ),
             )
-            .add_systems(
-                Update,
-                (
-                    advance_sim_clock,
-                    camera::camera_control,
-                ),
-            )
+            .add_systems(Update, (advance_sim_clock, camera::camera_control))
             .add_systems(EguiPrimaryContextPass, hud::hud);
     }
 }
