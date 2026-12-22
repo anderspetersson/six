@@ -84,7 +84,9 @@ pub fn camera_control(
         zoom_delta -= 1.0;
     }
     if zoom_delta != 0.0 || mouse.pressed(MouseButton::Middle) {
-        rig.distance = (rig.distance - zoom_delta * ZOOM_SPEED * dt * 0.1).clamp(MIN_DISTANCE, MAX_DISTANCE);
+        rig.distance =
+            (rig.distance - zoom_delta * ZOOM_SPEED * dt * 0.1).clamp(MIN_DISTANCE, MAX_DISTANCE);
+
     }
 
     let (mut transform, _) = match cameras.single_mut() {

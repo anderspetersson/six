@@ -12,6 +12,7 @@ pub fn hud(
     mut clock: ResMut<SimClock>,
     squads: Query<&Squad>,
 ) {
+
     let Ok(ctx) = contexts.ctx_mut() else {
         return;
     };
@@ -60,7 +61,9 @@ pub fn hud(
                     ui.strong(squad.name);
                     let frac = squad.hp as f32 / squad.max_hp as f32;
                     ui.add(
-                        egui::ProgressBar::new(frac).text(format!("{} / {}", squad.hp, squad.max_hp)),
+
+                        egui::ProgressBar::new(frac)
+                            .text(format!("{} / {}", squad.hp, squad.max_hp)),
                     );
                 });
                 ui.add_space(4.0);
