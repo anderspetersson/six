@@ -5,6 +5,7 @@
 use bevy::prelude::*;
 
 use super::enemy::Enemy;
+use super::research::ResearchState;
 use super::world::Squad;
 
 /// Marker component so the overlay can despawn old visuals each frame.
@@ -22,6 +23,7 @@ pub fn update_comms_overlay(
     mut materials: ResMut<Assets<StandardMaterial>>,
     squads: Query<(&Squad, &Transform)>,
     enemies: Query<(&Enemy, &Transform)>,
+    research: Res<ResearchState>,
 ) {
     // Clear old markers.
     for ent in &markers {
@@ -57,11 +59,12 @@ pub fn update_comms_overlay(
             let mid = (a + b) * 0.5 + Vec3::Y * 0.25;
             let dir = (b - a).normalize_or_zero();
             let len = a.distance(b);
+            let thickness = 0.12 + 0.06 * f32::from(research.max_comms_level());
             commands.spawn((
                 OverlayMarker,
                 Transform::from_translation(mid)
                     .with_rotation(Quat::from_rotation_arc(Vec3::Z, dir))
-                    .with_scale(Vec3::new(0.12, 0.12, len)),
+                    .with_scale(Vec3::new(thickness, thickness, len)),
                 Mesh3d(meshes.add(Cuboid::new(1.0, 1.0, 1.0))),
                 MeshMaterial3d(materials.add(StandardMaterial {
                     base_color: LINK_COLOR,

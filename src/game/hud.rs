@@ -5,6 +5,7 @@ use bevy::prelude::*;
 use bevy_egui::{EguiContexts, egui, egui::UiBuilder};
 
 use super::enemy::Enemy;
+use super::research::{self, ResearchState};
 use super::world::Squad;
 use super::{MissionState, MissionStatus, SimClock, TICK_HZ};
 
@@ -14,6 +15,7 @@ pub fn hud(
     mission: Res<MissionState>,
     squads: Query<&Squad>,
     enemies: Query<&Enemy>,
+    mut research: ResMut<ResearchState>,
 ) {
     let Ok(ctx) = contexts.ctx_mut() else {
         return;
@@ -73,34 +75,81 @@ pub fn hud(
         ui.label(format!("Enemies alive: {}", mission.enemies_alive));
         ui.separator();
         ui.heading("Squads");
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            for squad in &squads {
-                ui.group(|ui| {
-                    let dead = squad.hp <= 0;
-                    ui.strong(format!(
-                        "{}{}",
-                        squad.name,
-                        if dead { " [LOST]" } else { "" }
-                    ));
-                    let frac = squad.hp as f32 / squad.max_hp as f32;
-                    ui.add(egui::ProgressBar::new(frac.max(0.0)).text(format!(
-                        "{} / {}",
-                        squad.hp.max(0),
-                        squad.max_hp
-                    )));
-                });
-                ui.add_space(4.0);
-            }
-        });
+        egui::ScrollArea::vertical()
+            .id_salt("squads")
+            .show(ui, |ui| {
+                for squad in &squads {
+                    ui.group(|ui| {
+                        let dead = squad.hp <= 0;
+                        ui.strong(format!(
+                            "{}{}",
+                            squad.name,
+                            if dead { " [LOST]" } else { "" }
+                        ));
+                        let frac = squad.hp as f32 / squad.max_hp as f32;
+                        ui.add(egui::ProgressBar::new(frac.max(0.0)).text(format!(
+                            "{} / {}",
+                            squad.hp.max(0),
+                            squad.max_hp
+                        )));
+                    });
+                    ui.add_space(4.0);
+                }
+            });
+        ui.separator();
+        ui.heading("Research");
+        ui.label(format!(
+            "XP: {} (earned {})",
+            research.xp, research.total_xp
+        ));
+        egui::ScrollArea::vertical()
+            .max_height(180.0)
+            .id_salt("research")
+            .show(ui, |ui| {
+                for (i, name) in research::COMMS_BRANCHES.iter().enumerate() {
+                    let lvl = research.comms[i];
+                    let cost = research::comms_cost(lvl + 1);
+                    let maxed = lvl >= research::COMMS_MAX_LEVEL;
+                    let label = if maxed {
+                        format!("{} Lv{} (max)", name, lvl)
+                    } else {
+                        format!("{} Lv{} → {} ({} XP)", name, lvl, lvl + 1, cost)
+                    };
+                    if maxed || research.xp < cost {
+                        ui.label(&label);
+                    } else if ui.button(&label).clicked() {
+                        research.buy_comms(i);
+                    }
+                }
+                let next = research.services + 1;
+                if next <= 5 {
+                    let cost = research::service_cost(next);
+                    let label = format!(
+                        "Service Lv{}: {} ({} XP)",
+                        next,
+                        research::SERVICES[(next - 1) as usize],
+                        cost
+                    );
+                    if research.xp < cost {
+                        ui.label(&label);
+                    } else if ui.button(&label).clicked() {
+                        research.buy_service();
+                    }
+                } else {
+                    ui.label("Services: max level");
+                }
+            });
         ui.separator();
         ui.heading("Enemies");
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            for enemy in &enemies {
-                ui.group(|ui| {
-                    ui.strong(format!("Enemy (hp {}/{})", enemy.hp.max(0), enemy.max_hp));
-                });
-            }
-        });
+        egui::ScrollArea::vertical()
+            .id_salt("enemies")
+            .show(ui, |ui| {
+                for enemy in &enemies {
+                    ui.group(|ui| {
+                        ui.strong(format!("Enemy (hp {}/{})", enemy.hp.max(0), enemy.max_hp));
+                    });
+                }
+            });
     });
 
     // Bottom hints.

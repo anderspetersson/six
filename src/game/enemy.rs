@@ -1,6 +1,7 @@
 //! Enemy AI for M1: hostile units advance toward friendly squads and attack;
 //! squads respond when in range. One enemy wave per mission.
 
+use super::research::ResearchState;
 use super::world::{MAP_EXTENT, Squad};
 use bevy::prelude::*;
 
@@ -120,6 +121,7 @@ pub fn enemy_ai(
 /// (cooldown-gated). Dead enemies are despawned by `enemy_ai`.
 pub fn resolve_combat(
     time: Res<Time>,
+    mut research: ResMut<ResearchState>,
     mut enemies: Query<(Entity, &mut Enemy, &Transform)>,
     mut squads: Query<(Entity, &mut Squad, &Transform)>,
 ) {
@@ -148,6 +150,9 @@ pub fn resolve_combat(
                 continue;
             };
             enemy.hp -= 2;
+            if enemy.hp <= 0 {
+                research.grant_xp(super::research::XP_PER_KILL);
+            }
         }
     }
 

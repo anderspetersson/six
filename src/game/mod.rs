@@ -6,6 +6,7 @@ pub mod camera;
 pub mod enemy;
 pub mod hud;
 pub mod overlay;
+pub mod research;
 pub mod world;
 
 use bevy::prelude::*;
@@ -17,6 +18,7 @@ impl Plugin for GamePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<SimClock>()
             .init_resource::<MissionState>()
+            .init_resource::<research::ResearchState>()
             .init_resource::<camera::CameraRig>()
             .add_systems(
                 Startup,
@@ -96,6 +98,7 @@ impl Default for MissionState {
 
 fn check_mission_status(
     mut mission: ResMut<MissionState>,
+    mut research: ResMut<research::ResearchState>,
     squads: Query<&world::Squad>,
     enemies: Query<&enemy::Enemy>,
 ) {
@@ -121,6 +124,10 @@ fn check_mission_status(
     // Success condition: all enemies destroyed (M1: survive the enemy wave).
     if alive_enemies == 0 {
         mission.status = MissionStatus::Success;
+        if !research.end_xp_granted {
+            research.end_xp_granted = true;
+            research.grant_xp(alive_squads as u32 * research::XP_PER_SURVIVING_SQUAD);
+        }
     }
 }
 
