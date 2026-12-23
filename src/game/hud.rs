@@ -4,7 +4,7 @@
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, egui, egui::UiBuilder};
 
-use super::enemy::Enemy;
+use super::enemy::{Enemy, FINAL_WAVE, WaveState};
 use super::research::{self, ResearchState};
 use super::world::Squad;
 use super::{MissionState, MissionStatus, SimClock, TICK_HZ};
@@ -15,6 +15,7 @@ pub fn hud(
     mission: Res<MissionState>,
     squads: Query<&Squad>,
     enemies: Query<&Enemy>,
+    wave: Res<WaveState>,
     mut research: ResMut<ResearchState>,
 ) {
     let Ok(ctx) = contexts.ctx_mut() else {
@@ -67,7 +68,18 @@ pub fn hud(
         ui.heading("Mission");
         ui.separator();
         ui.label("Objective:");
-        ui.monospace("Destroy all enemy units");
+        ui.monospace(format!("Survive {} waves", FINAL_WAVE));
+        ui.label(format!("Wave {} / {}", wave.wave, FINAL_WAVE));
+        if wave.phase == super::enemy::WavePhase::Cooldown && wave.cooldown < f32::MAX {
+            ui.monospace(format!("Next wave in {:.1}s", wave.cooldown));
+        }
+        let ew_alive = enemies.iter().filter(|e| e.hp > 0 && e.ew).count();
+        if ew_alive > 0 {
+            ui.label(
+                egui::RichText::new(format!("EW units active: {}", ew_alive))
+                    .color(egui::Color32::from_rgb(230, 90, 80)),
+            );
+        }
         ui.label(format!(
             "Squads alive: {}/{}",
             mission.squads_alive, mission.squads_total
@@ -168,7 +180,7 @@ pub fn hud(
                         egui::RichText::new("MISSION SUCCESS")
                             .color(egui::Color32::from_rgb(140, 230, 140)),
                     );
-                    ui.label("All enemy units destroyed.");
+                    ui.label(format!("Survived all {} waves.", FINAL_WAVE));
                 });
         }
         MissionStatus::Failed => {

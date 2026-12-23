@@ -19,6 +19,7 @@ impl Plugin for GamePlugin {
         app.init_resource::<SimClock>()
             .init_resource::<MissionState>()
             .init_resource::<research::ResearchState>()
+            .init_resource::<enemy::WaveState>()
             .init_resource::<camera::CameraRig>()
             .add_systems(
                 Startup,
@@ -36,6 +37,7 @@ impl Plugin for GamePlugin {
                 (
                     advance_sim_clock,
                     camera::camera_control,
+                    enemy::manage_waves,
                     enemy::enemy_ai,
                     enemy::resolve_combat,
                     overlay::update_comms_overlay,
@@ -99,6 +101,7 @@ impl Default for MissionState {
 fn check_mission_status(
     mut mission: ResMut<MissionState>,
     mut research: ResMut<research::ResearchState>,
+    wave: Res<enemy::WaveState>,
     squads: Query<&world::Squad>,
     enemies: Query<&enemy::Enemy>,
 ) {
@@ -121,8 +124,8 @@ fn check_mission_status(
         return;
     }
 
-    // Success condition: all enemies destroyed (M1: survive the enemy wave).
-    if alive_enemies == 0 {
+    // Success condition: final wave cleared (M3: survive all waves).
+    if wave.wave >= enemy::FINAL_WAVE && alive_enemies == 0 {
         mission.status = MissionStatus::Success;
         if !research.end_xp_granted {
             research.end_xp_granted = true;

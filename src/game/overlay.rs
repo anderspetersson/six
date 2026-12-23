@@ -4,7 +4,7 @@
 
 use bevy::prelude::*;
 
-use super::enemy::Enemy;
+use super::enemy::{Enemy, JAM_RADIUS};
 use super::research::ResearchState;
 use super::world::Squad;
 
@@ -15,6 +15,7 @@ pub struct OverlayMarker;
 const SQUAD_COLOR: Color = Color::srgb(0.55, 0.85, 0.55);
 const ENEMY_COLOR: Color = Color::srgb(0.95, 0.45, 0.40);
 const LINK_COLOR: Color = Color::srgb(0.70, 0.85, 0.55);
+const JAM_COLOR: Color = Color::srgb(0.55, 0.12, 0.14);
 
 pub fn update_comms_overlay(
     mut commands: Commands,
@@ -51,6 +52,13 @@ pub fn update_comms_overlay(
         ));
     }
 
+    // Collect EW jammer positions.
+    let jammer_positions: Vec<Vec3> = enemies
+        .iter()
+        .filter(|(e, _)| e.hp > 0 && e.ew)
+        .map(|(_, t)| t.translation)
+        .collect();
+
     // Link lines between all friendly squads (straight emissive cylinders).
     for i in 0..squad_positions.len() {
         for j in (i + 1)..squad_positions.len() {
@@ -60,6 +68,15 @@ pub fn update_comms_overlay(
             let dir = (b - a).normalize_or_zero();
             let len = a.distance(b);
             let thickness = 0.12 + 0.06 * f32::from(research.max_comms_level());
+            // Links crossing a jamming field turn dark red.
+            let jammed = jammer_positions.iter().any(|jp| {
+                let seg_mid = (a + b) * 0.5;
+                mid.distance(*jp) < JAM_RADIUS
+                    || seg_mid.distance(*jp) < JAM_RADIUS
+                    || a.distance(*jp) < JAM_RADIUS
+                    || b.distance(*jp) < JAM_RADIUS
+            });
+            let color = if jammed { JAM_COLOR } else { LINK_COLOR };
             commands.spawn((
                 OverlayMarker,
                 Transform::from_translation(mid)
@@ -67,8 +84,8 @@ pub fn update_comms_overlay(
                     .with_scale(Vec3::new(thickness, thickness, len)),
                 Mesh3d(meshes.add(Cuboid::new(1.0, 1.0, 1.0))),
                 MeshMaterial3d(materials.add(StandardMaterial {
-                    base_color: LINK_COLOR,
-                    emissive: LINK_COLOR.into(),
+                    base_color: color,
+                    emissive: color.into(),
                     perceptual_roughness: 0.4,
                     ..default()
                 })),
@@ -91,5 +108,21 @@ pub fn update_comms_overlay(
                 ..default()
             })),
         ));
+        if enemy.ew {
+            // Jamming field: dark-red pulsing ring on the ground.
+            commands.spawn((
+                OverlayMarker,
+                Transform::from_translation(transform.translation + Vec3::Y * 0.15)
+                    .with_rotation(Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2))
+                    .with_scale(Vec3::splat(JAM_RADIUS / 1.6)),
+                Mesh3d(meshes.add(Torus::new(1.6, 0.12))),
+                MeshMaterial3d(materials.add(StandardMaterial {
+                    base_color: JAM_COLOR,
+                    emissive: JAM_COLOR.into(),
+                    perceptual_roughness: 0.4,
+                    ..default()
+                })),
+            ));
+        }
     }
 }
