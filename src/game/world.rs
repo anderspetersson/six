@@ -4,14 +4,24 @@
 use bevy::prelude::*;
 
 /// A friendly squad — an abstracted blocky vehicle counter (GDD §5).
-/// M0: static, no AI, no comms yet.
+/// Player-controlled: click a squad, then click the ground to move it.
+/// Squads auto-fire at the nearest enemy in range (research sets range/damage).
 #[derive(Component)]
 pub struct Squad {
     pub id: u32,
     pub name: &'static str,
     pub hp: i32,
     pub max_hp: i32,
+    pub base_max_hp: i32,
+    /// Ground destination ordered by the player, if any.
+    pub destination: Option<Vec3>,
+    /// Seconds until the squad can fire again.
+    pub attack_timer: f32,
 }
+
+/// HQ node — the hub of the comms overlay. Links run HQ ↔ squads.
+#[derive(Component)]
+pub struct HQNode;
 
 /// Half-extent of the flat map; the ground is a `2 * MAP_EXTENT` square.
 pub const MAP_EXTENT: f32 = 40.0;
@@ -77,6 +87,98 @@ pub fn spawn_map(
             })),
         ));
     }
+
+    // HQ at the north edge — the hub the overlay links to.
+    commands.spawn((
+        HQNode,
+        Name::new("HQ"),
+        Transform::from_xyz(0.0, 2.0, -22.0).with_scale(Vec3::new(10.0, 4.0, 6.0)),
+        Mesh3d(unit.clone()),
+        MeshMaterial3d(materials.add(StandardMaterial {
+            base_color: SLATE,
+            perceptual_roughness: 1.0,
+            ..default()
+        })),
+    ));
+}
+
+/// Decorative terrain: patchwork fields, ribbon roads, hedgerows and trees.
+/// Deterministic layout so the map reads the same every run.
+pub fn spawn_decorations(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials: ResMut<Assets<StandardMaterial>>) {
+    let unit = meshes.add(Cuboid::new(1.0, 1.0, 1.0));
+    let field_colors = [
+        Color::srgb(0.58, 0.64, 0.48),
+        Color::srgb(0.72, 0.68, 0.52),
+        Color::srgb(0.50, 0.60, 0.44),
+        Color::srgb(0.80, 0.74, 0.58),
+    ];
+    // Checkerboard fields, 14-unit patches.
+    for ix in -2i32..=2i32 {
+        for iz in -2i32..=2i32 {
+            let (x, z) = (ix as f32 * 15.0, iz as f32 * 15.0);
+            if x.abs() < 3.0 && z.abs() < 3.0 { continue; }
+            commands.spawn((
+                Name::new("Field"),
+                Transform::from_xyz(x, 0.06, z).with_scale(Vec3::new(13.0, 0.12, 13.0)),
+                Mesh3d(unit.clone()),
+                MeshMaterial3d(materials.add(StandardMaterial {
+                    base_color: field_colors[((ix + iz).rem_euclid(4i32)) as usize],
+                    perceptual_roughness: 1.0,
+                    ..default()
+                })),
+            ));
+        }
+    }
+    // Ribbon roads (north-south and east-west).
+    let road = Color::srgb(0.75, 0.70, 0.55);
+    for (pos, size) in [
+        (Vec3::new(-18.0, 0.08, 0.0), Vec3::new(2.4, 0.16, 80.0)),
+        (Vec3::new(0.0, 0.08, 18.0), Vec3::new(80.0, 0.16, 2.4)),
+    ] {
+        commands.spawn((
+            Name::new("Road"),
+            Transform::from_translation(pos).with_scale(size),
+            Mesh3d(unit.clone()),
+            MeshMaterial3d(materials.add(StandardMaterial { base_color: road, perceptual_roughness: 1.0, ..default() })),
+        ));
+    }
+    // Hedgerows: low green walls between fields.
+    let hedge = Color::srgb(0.35, 0.50, 0.32);
+    for (pos, size) in [
+        (Vec3::new(-7.5, 0.3, -7.5), Vec3::new(12.0, 0.6, 1.2)),
+        (Vec3::new(7.5, 0.3, 7.5), Vec3::new(12.0, 0.6, 1.2)),
+        (Vec3::new(-7.5, 0.3, 22.5), Vec3::new(1.2, 0.6, 12.0)),
+        (Vec3::new(22.5, 0.3, -7.5), Vec3::new(1.2, 0.6, 12.0)),
+        (Vec3::new(-22.5, 0.3, 7.5), Vec3::new(1.2, 0.6, 12.0)),
+    ] {
+        commands.spawn((
+            Name::new("Hedgerow"),
+            Transform::from_translation(pos).with_scale(size),
+            Mesh3d(unit.clone()),
+            MeshMaterial3d(materials.add(StandardMaterial { base_color: hedge, perceptual_roughness: 1.0, ..default() })),
+        ));
+    }
+    // Trees: trunk + cone canopy.
+    let trunk = Color::srgb(0.45, 0.35, 0.25);
+    let canopy = Color::srgb(0.32, 0.48, 0.30);
+    for (x, z) in [
+        (-30.0, -25.0), (-24.0, 12.0), (-12.0, -28.0), (4.0, -30.0), (20.0, -25.0),
+        (30.0, -12.0), (28.0, 14.0), (18.0, 28.0), (-4.0, 30.0), (-28.0, 28.0),
+        (-32.0, 2.0), (32.0, 4.0),
+    ] {
+        commands.spawn((
+            Name::new("Tree"),
+            Transform::from_xyz(x, 0.8, z),
+            Mesh3d(meshes.add(Cuboid::new(0.8, 1.6, 0.8))),
+            MeshMaterial3d(materials.add(StandardMaterial { base_color: trunk, perceptual_roughness: 1.0, ..default() })),
+        ));
+        commands.spawn((
+            Name::new("Canopy"),
+            Transform::from_xyz(x, 2.6, z),
+            Mesh3d(meshes.add(Cone::new(2.2, 3.4))),
+            MeshMaterial3d(materials.add(StandardMaterial { base_color: canopy, perceptual_roughness: 1.0, ..default() })),
+        ));
+    }
 }
 
 /// Three friendly squads as blocky vehicle counters (GDD §6 M0: 2–3 squads).
@@ -84,6 +186,15 @@ pub fn spawn_squads(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    spawn_squads_inner(&mut commands, &mut meshes, &mut materials);
+}
+
+/// Reference-based version so `restart_mission` can respawn squads.
+pub fn spawn_squads_inner(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
 ) {
     let squads: [(u32, &str, Vec3, Color, Color); 3] = [
         (
@@ -117,6 +228,9 @@ pub fn spawn_squads(
                     name,
                     hp: 10,
                     max_hp: 10,
+                    base_max_hp: 10,
+                    destination: None,
+                    attack_timer: 0.0,
                 },
                 Name::new(name),
                 Transform::from_translation(pos + Vec3::Y * 0.4),

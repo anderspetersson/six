@@ -64,7 +64,86 @@ pub fn service_cost(next_level: u8) -> u32 {
     }
 }
 
+/// Branch indices (keep in sync with `COMMS_BRANCHES`).
+pub const VHF: usize = 0;
+pub const UHF: usize = 1;
+pub const HF: usize = 2;
+pub const SATCOM: usize = 3;
+pub const LTE: usize = 4;
+
+/// Human-readable effect of one level of a branch / service, for the HUD.
+pub fn branch_effect(branch: usize, _level: u8) -> &'static str {
+    match branch {
+        VHF => "+4 link range",
+        UHF => "+1.2 squad speed",
+        HF => "jam resistance (Lv2: immune)",
+        SATCOM => "+1.2 attack range, +1 damage",
+        LTE => "+2 squad HP (heals)",
+        _ => "",
+    }
+}
+
+pub fn service_effect(level: u8) -> &'static str {
+    match level {
+        1 => "Voice baseline",
+        2 => "BFT: coordinated fire (+1 dmg when 2+ squads engage)",
+        3 => "Plans: +1 attack range",
+        4 => "Digital Fires: +1 damage, faster fire",
+        5 => "Digital ISR: +1 damage, +1 speed",
+        _ => "",
+    }
+}
+
 impl ResearchState {
+    pub fn level(&self, branch: usize) -> u8 {
+        self.comms.get(branch).copied().unwrap_or(0)
+    }
+    /// How far a comms link can reach before it degrades (VHF).
+    pub fn link_range(&self) -> f32 {
+        18.0 + 4.0 * f32::from(self.level(VHF))
+    }
+    /// Extra squad movement speed (UHF + Digital ISR).
+    pub fn squad_speed_bonus(&self) -> f32 {
+        1.2 * f32::from(self.level(UHF)) + if self.services >= 5 { 1.0 } else { 0.0 }
+    }
+    /// How far squads can fire (Satcom + Plans).
+    pub fn squad_attack_range(&self) -> f32 {
+        6.0 + 1.2 * f32::from(self.level(SATCOM)) + if self.services >= 3 { 1.0 } else { 0.0 }
+    }
+    /// Base damage per squad shot (Satcom + Digital Fires / ISR).
+    pub fn squad_damage(&self) -> i32 {
+        2 + i32::from(self.level(SATCOM))
+            + if self.services >= 4 { 1 } else { 0 }
+            + if self.services >= 5 { 1 } else { 0 }
+    }
+    /// Fire interval in seconds (Digital Fires speeds it up).
+    pub fn attack_cooldown(&self) -> f32 {
+        if self.services >= 4 { 1.1 } else { 1.6 }
+    }
+    /// Bonus HP per squad from LTE (applied by the HP system, healing on purchase).
+    pub fn hp_bonus(&self) -> i32 {
+        2 * i32::from(self.level(LTE))
+    }
+    pub fn jam_resistant(&self) -> bool {
+        self.level(HF) >= 1
+    }
+    pub fn jam_immune(&self) -> bool {
+        self.level(HF) >= 2
+    }
+    pub fn coordinated_fire(&self) -> bool {
+        self.services >= 2
+    }
+    /// Damage a squad deals into a jam field, before the coordinated bonus.
+    pub fn jammed_damage(&self, base: i32, jammed: bool) -> i32 {
+        if !jammed || self.jam_immune() {
+            return base;
+        }
+        if self.jam_resistant() {
+            (base - 1).max(1)
+        } else {
+            (base / 2).max(1)
+        }
+    }
     pub fn grant_xp(&mut self, amount: u32) {
         self.xp += amount;
         self.total_xp += amount;
@@ -97,5 +176,62 @@ impl ResearchState {
         self.xp -= cost;
         self.services = next;
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn with_xp(xp: u32) -> ResearchState {
+        ResearchState {
+            xp,
+            total_xp: xp,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn base_stats() {
+        let r = ResearchState::default();
+        assert_eq!(r.link_range(), 18.0);
+        assert_eq!(r.squad_attack_range(), 6.0);
+        assert_eq!(r.squad_damage(), 2);
+        assert_eq!(r.attack_cooldown(), 1.6);
+        assert!(!r.jam_resistant());
+        assert!(!r.coordinated_fire());
+    }
+
+    #[test]
+    fn vhf_widens_links_and_satcom_improves_fire() {
+        let mut r = with_xp(100);
+        assert!(r.buy_comms(VHF));
+        assert!(r.buy_comms(SATCOM));
+        assert_eq!(r.link_range(), 22.0);
+        assert!((r.squad_attack_range() - 7.2).abs() < 1e-6);
+        assert_eq!(r.squad_damage(), 3);
+    }
+
+    #[test]
+    fn hf_jam_resistance_steps() {
+        let mut r = with_xp(100);
+        assert_eq!(r.jammed_damage(4, true), 2); // no HF: halved
+        assert!(r.buy_comms(HF));
+        assert_eq!(r.jammed_damage(4, true), 3); // Lv1: -1
+        assert!(r.buy_comms(HF));
+        assert_eq!(r.jammed_damage(4, true), 4); // Lv2: immune
+    }
+
+    #[test]
+    fn services_stack() {
+        let mut r = with_xp(200);
+        assert!(r.buy_service()); // Voice
+        assert!(r.buy_service()); // BFT
+        assert!(r.coordinated_fire());
+        assert!(r.buy_service()); // Plans
+        assert_eq!(r.squad_attack_range(), 7.0);
+        assert!(r.buy_service()); // Digital Fires
+        assert_eq!(r.squad_damage(), 3);
+        assert_eq!(r.attack_cooldown(), 1.1);
     }
 }

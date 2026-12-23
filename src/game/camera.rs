@@ -9,8 +9,10 @@ use bevy::prelude::*;
 pub struct CameraRig {
     pub target: Vec3,
     pub distance: f32,
+    pub target_distance: f32,
     pitch: f32,
-    yaw: f32,
+    pub yaw: f32,
+    last_cursor: Option<Vec2>,
 }
 
 impl Default for CameraRig {
@@ -19,8 +21,10 @@ impl Default for CameraRig {
         Self {
             target: Vec3::ZERO,
             distance: 48.0,
+            target_distance: 48.0,
             pitch: 55.0f32.to_radians(),
             yaw: 0.0,
+            last_cursor: None,
         }
     }
 }
@@ -44,49 +48,69 @@ pub fn camera_control(
     mut rig: ResMut<CameraRig>,
     keyboard: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
+    windows: Query<&Window>,
     mut scroll: MessageReader<bevy::input::mouse::MouseWheel>,
     time: Res<Time>,
     mut cameras: Query<(&mut Transform, &Camera)>,
 ) {
     let dt = time.delta_secs();
 
+    // Camera sits south (+Z) looking north (-Z), so W/up = -Z, A/left = -X.
     let mut move_dir = Vec3::ZERO;
     if keyboard.pressed(KeyCode::KeyW) || keyboard.pressed(KeyCode::ArrowUp) {
-        move_dir += Vec3::Z; // forward on screen = -Z in world, so +Z moves view "up"
-    }
-    if keyboard.pressed(KeyCode::KeyS) || keyboard.pressed(KeyCode::ArrowDown) {
         move_dir -= Vec3::Z;
     }
-    if keyboard.pressed(KeyCode::KeyA) || keyboard.pressed(KeyCode::ArrowLeft) {
-        move_dir += Vec3::X;
+    if keyboard.pressed(KeyCode::KeyS) || keyboard.pressed(KeyCode::ArrowDown) {
+        move_dir += Vec3::Z;
     }
-    if keyboard.pressed(KeyCode::KeyD) || keyboard.pressed(KeyCode::ArrowRight) {
+    if keyboard.pressed(KeyCode::KeyA) || keyboard.pressed(KeyCode::ArrowLeft) {
         move_dir -= Vec3::X;
     }
-
+    if keyboard.pressed(KeyCode::KeyD) || keyboard.pressed(KeyCode::ArrowRight) {
+        move_dir += Vec3::X;
+    }
     if move_dir != Vec3::ZERO {
-        // Rotate input by yaw so panning follows the camera's facing.
         let dir = Quat::from_rotation_y(rig.yaw) * move_dir.normalize_or_zero();
-        // Scale pan speed with zoom distance so panning feels uniform.
         let speed = PAN_SPEED * rig.distance * 0.02;
         rig.target += dir * speed * dt;
         clamp_target(&mut rig.target);
     }
 
+    // Drag pan with the middle button (cursor delta, scaled by zoom).
+    if mouse.pressed(MouseButton::Middle) {
+        if let Some(window) = windows.iter().next() {
+            if let Some(cursor) = window.cursor_position() {
+                if let Some(prev) = rig.last_cursor {
+                    let delta = cursor - prev;
+                    // Screen up (cursor y increases) pans north (-Z).
+                    let world = Quat::from_rotation_y(rig.yaw)
+                        * Vec3::new(-delta.x, 0.0, -delta.y) * rig.distance * 0.006;
+                    rig.target += world;
+                    clamp_target(&mut rig.target);
+                }
+                rig.last_cursor = Some(cursor);
+            }
+        }
+    } else {
+        rig.last_cursor = None;
+    }
+
+    // Rotate view: Z / X turn the camera around the target.
+    if keyboard.pressed(KeyCode::KeyZ) { rig.yaw += 0.9 * dt; }
+    if keyboard.pressed(KeyCode::KeyX) { rig.yaw -= 0.9 * dt; }
+
     let mut zoom_delta = 0.0;
     for ev in scroll.read() {
         zoom_delta -= ev.y;
     }
-    if keyboard.pressed(KeyCode::KeyQ) {
-        zoom_delta += 1.0;
+    if keyboard.pressed(KeyCode::KeyQ) { zoom_delta += 1.0; }
+    if keyboard.pressed(KeyCode::KeyE) { zoom_delta -= 1.0; }
+    if zoom_delta != 0.0 {
+        rig.target_distance = (rig.target_distance - zoom_delta * ZOOM_SPEED * dt * 0.1)
+            .clamp(MIN_DISTANCE, MAX_DISTANCE);
     }
-    if keyboard.pressed(KeyCode::KeyE) {
-        zoom_delta -= 1.0;
-    }
-    if zoom_delta != 0.0 || mouse.pressed(MouseButton::Middle) {
-        rig.distance =
-            (rig.distance - zoom_delta * ZOOM_SPEED * dt * 0.1).clamp(MIN_DISTANCE, MAX_DISTANCE);
-    }
+    // Smooth zoom toward the target distance.
+    rig.distance += (rig.target_distance - rig.distance) * (8.0 * dt).min(1.0);
 
     let (mut transform, _) = match cameras.single_mut() {
         Ok(pair) => pair,

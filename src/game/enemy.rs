@@ -178,86 +178,78 @@ pub fn spawn_enemies(
 pub fn manage_waves(
     mut commands: Commands,
     time: Res<Time>,
+    clock: Res<super::SimClock>,
+    mut log: ResMut<super::EventLog>,
     mut wave: ResMut<WaveState>,
     enemies: Query<&Enemy>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
+    if !clock.running { return; }
     if wave.phase == WavePhase::Active {
         let alive = enemies.iter().filter(|e| e.hp > 0).count();
-        if alive == 0 {
-            if wave.wave >= FINAL_WAVE {
-                // Final wave cleared; mission success handled by check_mission_status.
-                wave.phase = WavePhase::Cooldown;
-                wave.cooldown = f32::MAX;
-            } else {
-                wave.phase = WavePhase::Cooldown;
-                wave.cooldown = WAVE_COOLDOWN;
-            }
+        if alive == 0 && wave.wave < FINAL_WAVE {
+            wave.phase = WavePhase::Cooldown;
+            wave.cooldown = WAVE_COOLDOWN;
+            log.push(format!("Wave {} cleared — next wave in {:.0}s", wave.wave, WAVE_COOLDOWN));
         }
         return;
     }
-
-    // Cooldown phase.
-    if wave.cooldown == f32::MAX {
-        return; // mission complete (final wave cleared)
-    }
-    wave.cooldown -= time.delta_secs();
+    if wave.cooldown == f32::MAX { return; } // final wave cleared
+    wave.cooldown -= time.delta_secs() * clock.speed;
     if wave.cooldown <= 0.0 {
         wave.wave += 1;
         wave.phase = WavePhase::Active;
         spawn_wave(&mut commands, &mut meshes, &mut materials, wave.wave);
+        log.push(format!("⚠ Wave {} incoming ({} enemies{})", wave.wave, wave_size(wave.wave), if wave.wave >= 2 { " — EW jammers active" } else { "" }));
     }
 }
 
-/// Enemies move toward their nearest living squad and are despawned when dead.
+/// Enemies move toward their nearest living squad (with separation so they
+/// don't stack), face their target, and are despawned when dead.
 pub fn enemy_ai(
     mut commands: Commands,
     time: Res<Time>,
-    mut enemies: Query<(Entity, &mut Enemy, &Transform)>,
-    squads: Query<(&Squad, &Transform)>,
+    clock: Res<super::SimClock>,
+    // Without<> makes the two queries archetype-disjoint (Enemy vs Squad),
+    // so reading Transform for squads and writing Transform for enemies
+    // in one system no longer conflicts (B0001).
+    mut enemies: Query<(Entity, &mut Enemy, &mut Transform), Without<Squad>>,
+    squads: Query<(&Squad, &Transform), Without<Enemy>>,
 ) {
-    let dt = time.delta_secs();
-
-    let targets: Vec<Vec3> = squads
-        .iter()
-        .filter(|(s, _)| s.hp > 0)
-        .map(|(_, t)| t.translation)
-        .collect();
-
+    if !clock.running { return; }
+    let dt = time.delta_secs() * clock.speed;
+    let targets: Vec<Vec3> = squads.iter().filter(|(s, _)| s.hp > 0).map(|(_, t)| t.translation).collect();
+    if targets.is_empty() { return; }
+    let positions: Vec<Vec3> = enemies.iter().map(|(_, _, t)| t.translation).collect();
     let mut to_remove = Vec::new();
-
-    for (ent, enemy, transform) in enemies.iter_mut() {
-        if enemy.hp <= 0 {
-            to_remove.push(ent);
-            continue;
-        }
+    for (ent, enemy, mut transform) in enemies.iter_mut() {
+        if enemy.hp <= 0 { to_remove.push(ent); continue; }
         let mut best_dist = f32::MAX;
         let mut best_pos = None;
         for pos in targets.iter() {
             let d = transform.translation.distance(*pos);
-            if d < best_dist {
-                best_dist = d;
-                best_pos = Some(*pos);
-            }
+            if d < best_dist { best_dist = d; best_pos = Some(*pos); }
         }
         let Some(target_pos) = best_pos else { continue };
-
+        let dir = (target_pos - transform.translation).normalize_or_zero();
+        // Separation: push away from neighbouring enemies within 3 units.
+        let mut sep = Vec3::ZERO;
+        for p in positions.iter() {
+            if *p == transform.translation { continue; }
+            let d = transform.translation.distance(*p);
+            if d > 0.01 && d < 3.0 { sep += (transform.translation - *p) / d * (3.0 - d) * 0.5; }
+        }
         if best_dist > enemy.attack_range {
-            let dir = (target_pos - transform.translation).normalize_or_zero();
-            let mut new_transform = transform.clone();
-            new_transform.translation += dir * enemy.move_speed * dt;
-            new_transform.translation.x =
-                new_transform.translation.x.clamp(-MAP_EXTENT, MAP_EXTENT);
-            new_transform.translation.z =
-                new_transform.translation.z.clamp(-MAP_EXTENT, MAP_EXTENT);
-            commands.entity(ent).insert(new_transform);
+            transform.translation += dir * enemy.move_speed * dt + sep * dt;
+            transform.translation.x = transform.translation.x.clamp(-MAP_EXTENT, MAP_EXTENT);
+            transform.translation.z = transform.translation.z.clamp(-MAP_EXTENT, MAP_EXTENT);
+        }
+        if dir != Vec3::ZERO {
+            transform.rotation = Quat::from_rotation_y((-dir.x).atan2(-dir.z));
         }
     }
-
-    for ent in to_remove {
-        commands.entity(ent).despawn();
-    }
+    for ent in to_remove { commands.entity(ent).despawn(); }
 }
 
 /// Whether a squad at `pos` is inside any EW jamming field.
@@ -267,53 +259,58 @@ pub fn jammed(pos: Vec3, enemies: &[(Vec3, bool)]) -> bool {
         .any(|(epos, ew)| *ew && pos.distance(*epos) <= JAM_RADIUS)
 }
 
-/// Resolve combat: squads damage nearest in-range enemy; enemies damage squads
-/// (cooldown-gated). Jammed squads deal half damage. Dead enemies are despawned
-/// by `enemy_ai`.
+/// Resolve combat: squads fire at the nearest enemy in range (research sets
+/// range/damage/cooldown, jam fields reduce damage unless HF is researched),
+/// enemies hit the nearest squad on their cooldown. BFT coordinated fire
+/// adds +1 when two or more squads engage the same enemy. Kills grant XP
+/// and spawn feedback bursts; dead enemies are despawned by `enemy_ai`.
 pub fn resolve_combat(
+    mut commands: Commands,
     time: Res<Time>,
+    clock: Res<super::SimClock>,
+    mut mission: ResMut<super::MissionState>,
+    mut log: ResMut<super::EventLog>,
     mut research: ResMut<ResearchState>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
     mut enemies: Query<(Entity, &mut Enemy, &Transform)>,
     mut squads: Query<(Entity, &mut Squad, &Transform)>,
 ) {
-    let dt = time.delta_secs();
+    if !clock.running { return; }
+    let dt = time.delta_secs() * clock.speed;
+    let range = research.squad_attack_range();
+    let enemy_info: Vec<(Vec3, bool)> = enemies.iter().filter(|(_, e, _)| e.hp > 0).map(|(_, e, t)| (t.translation, e.ew)).collect();
+    let squad_positions: Vec<(Entity, Vec3)> = squads.iter().filter(|(_, s, _)| s.hp > 0).map(|(ent, _, t)| (ent, t.translation)).collect();
 
-    let enemy_info: Vec<(Vec3, bool)> = enemies
-        .iter()
-        .filter(|(_, e, _)| e.hp > 0)
-        .map(|(_, e, t)| (t.translation, e.ew))
-        .collect();
-
-    // Squads attack nearest in-range enemy (2 dmg per engagement window).
-    for (_ent, squad, squad_transform) in squads.iter_mut() {
-        if squad.hp <= 0 {
-            continue;
-        }
+    // Squads fire (cooldown-gated).
+    for (_, mut squad, squad_transform) in squads.iter_mut() {
+        if squad.hp <= 0 { continue; }
+        squad.attack_timer -= dt;
+        if squad.attack_timer > 0.0 { continue; }
         let sq_pos = squad_transform.translation;
         let mut best_dist = f32::MAX;
         let mut best_enemy: Option<Entity> = None;
-        for (ent, enemy, enemy_transform) in enemies.iter() {
-            if enemy.hp <= 0 {
-                continue;
-            }
-            let d = sq_pos.distance(enemy_transform.translation);
-            if d <= 5.0 && d < best_dist {
-                best_dist = d;
-                best_enemy = Some(ent);
-            }
+        for (eent, enemy, et) in enemies.iter() {
+            if enemy.hp <= 0 { continue; }
+            let d = sq_pos.distance(et.translation);
+            if d <= range && d < best_dist { best_dist = d; best_enemy = Some(eent); }
         }
-        if let Some(ent) = best_enemy {
-            let Ok((_, mut enemy, _)) = enemies.get_mut(ent) else {
-                continue;
-            };
-            let mut dmg = 2;
-            if jammed(sq_pos, &enemy_info) {
-                dmg = 1; // jam field halves output
-            }
-            enemy.hp -= dmg;
-            if enemy.hp <= 0 {
-                research.grant_xp(super::research::XP_PER_KILL);
-            }
+        let Some(eent) = best_enemy else { continue; };
+        // Coordinated fire: count other live squads also in range of this enemy.
+        let engagers = squad_positions.iter().filter(|(_, p)| {
+            enemies.get(eent).map(|(_, _, et)| p.distance(et.translation) <= range).unwrap_or(false)
+        }).count();
+        let mut dmg = research.jammed_damage(research.squad_damage(), jammed(sq_pos, &enemy_info));
+        if research.coordinated_fire() && engagers >= 2 { dmg += 1; }
+        let Ok((_, mut enemy, et)) = enemies.get_mut(eent) else { continue; };
+        enemy.hp -= dmg;
+        squad.attack_timer = research.attack_cooldown();
+        super::effects::spawn_tracer(&mut commands, &mut meshes, &mut materials, sq_pos, et.translation, Color::srgb(0.95, 0.85, 0.45));
+        if enemy.hp <= 0 {
+            research.grant_xp(super::research::XP_PER_KILL);
+            mission.kills += 1;
+            super::effects::spawn_burst(&mut commands, &mut meshes, &mut materials, et.translation, Color::srgb(0.95, 0.45, 0.35));
+            log.push(format!("{} destroyed an enemy (+{} XP)", squad.name, super::research::XP_PER_KILL));
         }
     }
 
@@ -340,14 +337,16 @@ pub fn resolve_combat(
             }
         }
         if let Some(ent) = best_entity {
-            let Ok((_, mut squad, _)) = squads.get_mut(ent) else {
+            let Ok((_, mut squad, st)) = squads.get_mut(ent) else {
                 continue;
             };
-            squad.hp -= enemy.attack_damage;
-            if squad.hp < 0 {
-                squad.hp = 0;
-            }
+            let was_alive = squad.hp > 0;
+            squad.hp = (squad.hp - enemy.attack_damage).max(0);
             enemy.attack_timer = enemy.attack_cooldown;
+            super::effects::spawn_burst(&mut commands, &mut meshes, &mut materials, st.translation, Color::srgb(0.95, 0.65, 0.35));
+            if was_alive && squad.hp == 0 {
+                log.push(format!("✖ {} lost", squad.name));
+            }
         }
     }
 }

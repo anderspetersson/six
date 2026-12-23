@@ -1,0 +1,118 @@
+//! Player control: click a squad to select it, click the ground to move it.
+//! Selection uses a camera ray (viewport_to_world) against the y=0 plane,
+//! so clicks land where the player points even at an angle.
+
+use bevy::prelude::*;
+use super::research::ResearchState;
+use super::world::{MAP_EXTENT, Squad};
+use super::SimClock;
+
+#[derive(Resource, Default)]
+pub struct PlayerState {
+    pub selected: Option<Entity>,
+}
+
+/// Pure helper: one step toward `target`, capped by `step`. Returns the new pos.
+/// Also used by tests.
+pub fn step_toward(from: Vec3, target: Vec3, step: f32) -> Vec3 {
+    let delta = target - from;
+    let dist = delta.length();
+    if dist <= step || dist == 0.0 { return target; }
+    from + delta / dist * step
+}
+
+/// Ground point under the cursor, or None if the ray misses the plane.
+fn ground_point(camera: &Camera, global: &GlobalTransform, cursor: Vec2) -> Option<Vec3> {
+    let ray = camera.viewport_to_world(global, cursor).ok()?;
+    let dir: Vec3 = ray.direction.into();
+    if dir.y.abs() < 1e-6 { return None; }
+    let t = -ray.origin.y / dir.y;
+    if t < 0.0 { return None; }
+    Some(ray.origin + dir * t)
+}
+
+/// Left-click: nearest live squad within 3 units gets selected; otherwise
+/// the selected squad is ordered to the clicked ground point. Esc/right-click
+/// deselects. Runs after transform propagation so the camera ray is current.
+pub fn handle_input(
+    mut player: ResMut<PlayerState>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    keyboard: Res<ButtonInput<KeyCode>>,
+    windows: Query<&Window>,
+    cameras: Query<(&Camera, &GlobalTransform)>,
+    mut squads: Query<(Entity, &mut Squad, &Transform)>,
+) {
+    if keyboard.just_pressed(KeyCode::Escape) || mouse.just_pressed(MouseButton::Right) {
+        player.selected = None;
+        return;
+    }
+    if !mouse.just_pressed(MouseButton::Left) { return; }
+    let Some(window) = windows.iter().next() else { return; };
+    let Some(cursor) = window.cursor_position() else { return; };
+    let Ok((camera, global)) = cameras.single() else { return; };
+    let Some(point) = ground_point(camera, global, cursor) else { return; };
+    let point = Vec3::new(point.x.clamp(-MAP_EXTENT + 2.0, MAP_EXTENT - 2.0), 0.0, point.z.clamp(-MAP_EXTENT + 2.0, MAP_EXTENT - 2.0));
+
+    // Squad click wins over a move order.
+    let mut best: Option<(Entity, f32)> = None;
+    for (ent, squad, transform) in squads.iter() {
+        if squad.hp <= 0 { continue; }
+        let d = transform.translation.distance(point);
+        if d <= 3.0 && best.map_or(true, |(_, bd)| d < bd) { best = Some((ent, d)); }
+    }
+    if let Some((ent, _)) = best {
+        player.selected = Some(ent);
+        return;
+    }
+    if let Some(ent) = player.selected {
+        if let Ok((_, mut squad, _)) = squads.get_mut(ent) {
+            if squad.hp > 0 { squad.destination = Some(point); }
+        }
+    }
+}
+
+/// Move squads toward their ordered destinations, facing travel direction.
+/// Squads halt when an enemy is within fire range so they fight instead of
+/// walking past it. Pauses / speed follow the sim clock.
+pub fn move_squads(
+    time: Res<Time>,
+    clock: Res<SimClock>,
+    research: Res<ResearchState>,
+    // Without<> makes the two queries archetype-disjoint (Enemy vs Squad),
+    // so reading Transform for enemies and writing Transform for squads
+    // in one system no longer conflicts (B0001).
+    mut squads: Query<(Entity, &mut Squad, &mut Transform), Without<super::enemy::Enemy>>,
+    enemies: Query<(&super::enemy::Enemy, &Transform), Without<Squad>>,
+) {
+    if !clock.running { return; }
+    let dt = time.delta_secs() * clock.speed;
+    let speed = 6.0 + research.squad_speed_bonus();
+    let range = research.squad_attack_range();
+    for (_, mut squad, mut transform) in squads.iter_mut() {
+        if squad.hp <= 0 { continue; }
+        let Some(dest) = squad.destination else { continue; };
+        let pos = transform.translation;
+        let dist = pos.distance(dest);
+        if dist <= 0.5 { squad.destination = None; continue; }
+        // Hold position if an enemy is in range — fire instead of advancing.
+        let in_range = enemies.iter().any(|(e, t)| e.hp > 0 && pos.distance(t.translation) <= range);
+        if in_range { continue; }
+        let new_pos = step_toward(pos, dest, speed * dt);
+        let dir = (new_pos - pos).normalize_or_zero();
+        transform.translation = new_pos;
+        if dir != Vec3::ZERO {
+            // Face travel direction: rotate -Z forward onto `dir`.
+            transform.rotation = Quat::from_rotation_y((-dir.x).atan2(-dir.z));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn step_toward_caps_and_arrives() {
+        assert_eq!(step_toward(Vec3::ZERO, Vec3::new(3.0, 0.0, 0.0), 1.0), Vec3::new(1.0, 0.0, 0.0));
+        assert_eq!(step_toward(Vec3::ZERO, Vec3::new(1.0, 0.0, 0.0), 5.0), Vec3::new(1.0, 0.0, 0.0));
+    }
+}

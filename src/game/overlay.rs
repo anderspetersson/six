@@ -1,128 +1,161 @@
 //! Comms overlay (GDD §5): emissive rings mark squads (green) and enemies
-//! (red), link lines connect friendly squads with quality-colored emissive
-//! cylinders. Rebuilt each frame from live entities — cheap for M1's small scale.
+//! (red), link lines connect friendly squads and HQ with quality-colored
+//! emissive cylinders, health bars float above every unit, and the selected
+//! squad gets a cyan ring plus a destination marker. Rebuilt each frame.
 
 use bevy::prelude::*;
 
 use super::enemy::{Enemy, JAM_RADIUS};
+use super::player::PlayerState;
 use super::research::ResearchState;
-use super::world::Squad;
+use super::world::{HQNode, Squad};
 
-/// Marker component so the overlay can despawn old visuals each frame.
 #[derive(Component)]
 pub struct OverlayMarker;
 
-const SQUAD_COLOR: Color = Color::srgb(0.55, 0.85, 0.55);
-const ENEMY_COLOR: Color = Color::srgb(0.95, 0.45, 0.40);
-const LINK_COLOR: Color = Color::srgb(0.70, 0.85, 0.55);
-const JAM_COLOR: Color = Color::srgb(0.55, 0.12, 0.14);
+pub enum LinkQuality { Good, Degraded, OutOfRange, Jammed }
+
+/// Link quality from distance vs link range, plus jamming.
+pub fn link_quality(distance: f32, link_range: f32, jammed: bool) -> LinkQuality {
+    if jammed { return LinkQuality::Jammed; }
+    if distance > link_range { return LinkQuality::OutOfRange; }
+    if distance < link_range * 0.6 { LinkQuality::Good } else { LinkQuality::Degraded }
+}
+
+fn color_for(q: &LinkQuality) -> Color {
+    match q {
+        LinkQuality::Good => Color::srgb(0.55, 0.85, 0.55),
+        LinkQuality::Degraded => Color::srgb(0.95, 0.75, 0.35),
+        LinkQuality::OutOfRange => Color::srgb(0.45, 0.45, 0.45),
+        LinkQuality::Jammed => Color::srgb(0.55, 0.12, 0.14),
+    }
+}
+
+fn spawn_link(commands: &mut Commands, meshes: &mut Assets<Mesh>, materials: &mut Assets<StandardMaterial>, a: Vec3, b: Vec3, color: Color, pulse: f32) {
+    let mid = (a + b) * 0.5 + Vec3::Y * 0.25;
+    let dir = (b - a).normalize_or_zero();
+    let len = a.distance(b);
+    let thickness = (0.10 + 0.03 * pulse) * if color == Color::srgb(0.45, 0.45, 0.45) { 0.7 } else { 1.0 };
+    commands.spawn((
+        OverlayMarker,
+        Transform::from_translation(mid).with_rotation(Quat::from_rotation_arc(Vec3::Z, dir)).with_scale(Vec3::new(thickness, thickness, len)),
+        Mesh3d(meshes.add(Cuboid::new(1.0, 1.0, 1.0))),
+        MeshMaterial3d(materials.add(StandardMaterial { base_color: color, emissive: color.into(), perceptual_roughness: 0.4, ..default() })),
+    ));
+    // Midpoint pulse node.
+    commands.spawn((
+        OverlayMarker,
+        Transform::from_translation(mid + Vec3::Y * 0.3).with_scale(Vec3::splat(0.35 + 0.1 * pulse)),
+        Mesh3d(meshes.add(Sphere::new(1.0))),
+        MeshMaterial3d(materials.add(StandardMaterial { base_color: color, emissive: color.into(), perceptual_roughness: 0.4, ..default() })),
+    ));
+}
+
+fn spawn_health_bar(commands: &mut Commands, meshes: &mut Assets<Mesh>, materials: &mut Assets<StandardMaterial>, pos: Vec3, hp: i32, max_hp: i32, good: bool) {
+    let frac = (hp as f32 / max_hp.max(1) as f32).clamp(0.0, 1.0);
+    let y = pos.y + 1.9;
+    commands.spawn((
+        OverlayMarker,
+        Transform::from_xyz(pos.x, y, pos.z).with_scale(Vec3::new(2.4, 0.12, 0.35)),
+        Mesh3d(meshes.add(Cuboid::new(1.0, 1.0, 1.0))),
+        MeshMaterial3d(materials.add(StandardMaterial { base_color: Color::srgb(0.15, 0.15, 0.15), perceptual_roughness: 0.6, ..default() })),
+    ));
+    if frac > 0.0 {
+        let col = if good { Color::srgb(0.45, 0.85, 0.45) } else { Color::srgb(0.95, 0.45, 0.35) };
+        commands.spawn((
+            OverlayMarker,
+            Transform::from_xyz(pos.x - 1.2 + 1.2 * frac, y, pos.z).with_scale(Vec3::new(2.4 * frac, 0.12, 0.35)),
+            Mesh3d(meshes.add(Cuboid::new(1.0, 1.0, 1.0))),
+            MeshMaterial3d(materials.add(StandardMaterial { base_color: col, emissive: col.into(), perceptual_roughness: 0.4, ..default() })),
+        ));
+    }
+}
 
 pub fn update_comms_overlay(
     mut commands: Commands,
+    time: Res<Time>,
+    player: Res<PlayerState>,
     markers: Query<Entity, With<OverlayMarker>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
-    squads: Query<(&Squad, &Transform)>,
+    squads: Query<(Entity, &Squad, &Transform)>,
     enemies: Query<(&Enemy, &Transform)>,
+    hqs: Query<(&HQNode, &Transform)>,
     research: Res<ResearchState>,
 ) {
-    // Clear old markers.
-    for ent in &markers {
-        commands.entity(ent).despawn();
-    }
+    for ent in &markers { commands.entity(ent).despawn(); }
+    let pulse = (time.elapsed_secs() * 4.0).sin() * 0.5 + 0.5;
+    let link_range = research.link_range();
+    let jammer_positions: Vec<Vec3> = enemies.iter().filter(|(e, _)| e.hp > 0 && e.ew).map(|(_, t)| t.translation).collect();
+    let jammed_at = |p: Vec3| jammer_positions.iter().any(|jp| p.distance(*jp) < JAM_RADIUS);
 
-    let mut squad_positions = Vec::new();
-    for (squad, transform) in squads.iter() {
-        if squad.hp <= 0 {
-            continue;
-        }
-        squad_positions.push(transform.translation);
-        // Emissive ring above the squad.
+    let mut squad_positions: Vec<(Entity, Vec3)> = Vec::new();
+    for (ent, squad, transform) in squads.iter() {
+        if squad.hp <= 0 { continue; }
+        squad_positions.push((ent, transform.translation));
+        spawn_health_bar(&mut commands, &mut meshes, &mut materials, transform.translation, squad.hp, squad.max_hp, true);
+        let ring_col = if player.selected == Some(ent) { Color::srgb(0.35, 0.9, 0.95) } else { Color::srgb(0.55, 0.85, 0.55) };
         commands.spawn((
             OverlayMarker,
-            Transform::from_translation(transform.translation + Vec3::Y * 1.4)
-                .with_scale(Vec3::splat(1.0)),
+            Transform::from_translation(transform.translation + Vec3::Y * 1.4),
             Mesh3d(meshes.add(Torus::new(1.6, 0.12))),
-            MeshMaterial3d(materials.add(StandardMaterial {
-                base_color: SQUAD_COLOR,
-                emissive: SQUAD_COLOR.into(),
-                perceptual_roughness: 0.4,
-                ..default()
-            })),
+            MeshMaterial3d(materials.add(StandardMaterial { base_color: ring_col, emissive: ring_col.into(), perceptual_roughness: 0.4, ..default() })),
         ));
+        if player.selected == Some(ent) {
+            if let Some(dest) = squad.destination {
+                commands.spawn((
+                    OverlayMarker,
+                    Transform::from_xyz(dest.x, 0.2, dest.z).with_rotation(Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2)).with_scale(Vec3::splat(0.8 + 0.2 * pulse)),
+                    Mesh3d(meshes.add(Torus::new(1.0, 0.14))),
+                    MeshMaterial3d(materials.add(StandardMaterial { base_color: Color::srgb(0.35, 0.9, 0.95), emissive: Color::srgb(0.35, 0.9, 0.95).into(), perceptual_roughness: 0.4, ..default() })),
+                ));
+            }
+        }
     }
 
-    // Collect EW jammer positions.
-    let jammer_positions: Vec<Vec3> = enemies
-        .iter()
-        .filter(|(e, _)| e.hp > 0 && e.ew)
-        .map(|(_, t)| t.translation)
-        .collect();
-
-    // Link lines between all friendly squads (straight emissive cylinders).
-    for i in 0..squad_positions.len() {
-        for j in (i + 1)..squad_positions.len() {
-            let a = squad_positions[i];
-            let b = squad_positions[j];
-            let mid = (a + b) * 0.5 + Vec3::Y * 0.25;
-            let dir = (b - a).normalize_or_zero();
-            let len = a.distance(b);
-            let thickness = 0.12 + 0.06 * f32::from(research.max_comms_level());
-            // Links crossing a jamming field turn dark red.
-            let jammed = jammer_positions.iter().any(|jp| {
-                let seg_mid = (a + b) * 0.5;
-                mid.distance(*jp) < JAM_RADIUS
-                    || seg_mid.distance(*jp) < JAM_RADIUS
-                    || a.distance(*jp) < JAM_RADIUS
-                    || b.distance(*jp) < JAM_RADIUS
-            });
-            let color = if jammed { JAM_COLOR } else { LINK_COLOR };
-            commands.spawn((
-                OverlayMarker,
-                Transform::from_translation(mid)
-                    .with_rotation(Quat::from_rotation_arc(Vec3::Z, dir))
-                    .with_scale(Vec3::new(thickness, thickness, len)),
-                Mesh3d(meshes.add(Cuboid::new(1.0, 1.0, 1.0))),
-                MeshMaterial3d(materials.add(StandardMaterial {
-                    base_color: color,
-                    emissive: color.into(),
-                    perceptual_roughness: 0.4,
-                    ..default()
-                })),
-            ));
+    // Links: HQ <-> squads and squad <-> squad, colored by quality.
+    let mut endpoints: Vec<Vec3> = Vec::new();
+    for (_, t) in hqs.iter() { endpoints.push(t.translation); }
+    let hq_count = endpoints.len();
+    for (_, p) in &squad_positions { endpoints.push(*p); }
+    for i in 0..endpoints.len() {
+        for j in (i + 1)..endpoints.len() {
+            if i < hq_count && j < hq_count { continue; } // no HQ-HQ links
+            let a = endpoints[i]; let b = endpoints[j];
+            let q = link_quality(a.distance(b), link_range, jammed_at((a + b) * 0.5) || jammed_at(a) || jammed_at(b));
+            spawn_link(&mut commands, &mut meshes, &mut materials, a, b, color_for(&q), pulse);
         }
     }
 
     for (enemy, transform) in enemies.iter() {
-        if enemy.hp <= 0 {
-            continue;
-        }
+        if enemy.hp <= 0 { continue; }
+        spawn_health_bar(&mut commands, &mut meshes, &mut materials, transform.translation, enemy.hp, enemy.max_hp, false);
         commands.spawn((
             OverlayMarker,
             Transform::from_translation(transform.translation + Vec3::Y * 1.15),
             Mesh3d(meshes.add(Cone::new(1.1, 1.4))),
-            MeshMaterial3d(materials.add(StandardMaterial {
-                base_color: ENEMY_COLOR,
-                emissive: ENEMY_COLOR.into(),
-                perceptual_roughness: 0.4,
-                ..default()
-            })),
+            MeshMaterial3d(materials.add(StandardMaterial { base_color: Color::srgb(0.95, 0.45, 0.40), emissive: Color::srgb(0.95, 0.45, 0.40).into(), perceptual_roughness: 0.4, ..default() })),
         ));
         if enemy.ew {
-            // Jamming field: dark-red pulsing ring on the ground.
+            let s = (JAM_RADIUS / 1.6) * (1.0 + 0.05 * pulse);
             commands.spawn((
                 OverlayMarker,
-                Transform::from_translation(transform.translation + Vec3::Y * 0.15)
-                    .with_rotation(Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2))
-                    .with_scale(Vec3::splat(JAM_RADIUS / 1.6)),
+                Transform::from_translation(transform.translation + Vec3::Y * 0.15).with_rotation(Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2)).with_scale(Vec3::splat(s)),
                 Mesh3d(meshes.add(Torus::new(1.6, 0.12))),
-                MeshMaterial3d(materials.add(StandardMaterial {
-                    base_color: JAM_COLOR,
-                    emissive: JAM_COLOR.into(),
-                    perceptual_roughness: 0.4,
-                    ..default()
-                })),
+                MeshMaterial3d(materials.add(StandardMaterial { base_color: Color::srgb(0.55, 0.12, 0.14), emissive: Color::srgb(0.55, 0.12, 0.14).into(), perceptual_roughness: 0.4, ..default() })),
             ));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn quality_thresholds() {
+        assert!(matches!(link_quality(5.0, 18.0, false), LinkQuality::Good));
+        assert!(matches!(link_quality(15.0, 18.0, false), LinkQuality::Degraded));
+        assert!(matches!(link_quality(20.0, 18.0, false), LinkQuality::OutOfRange));
+        assert!(matches!(link_quality(5.0, 18.0, true), LinkQuality::Jammed));
     }
 }
