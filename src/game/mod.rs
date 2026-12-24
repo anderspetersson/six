@@ -133,6 +133,7 @@ impl EventLog {
 pub struct RestartRequested(pub bool);
 
 /// Restart the mission from scratch (R key or HUD button).
+#[allow(clippy::too_many_arguments)]
 fn restart_mission(
     mut commands: Commands,
     keyboard: Res<ButtonInput<KeyCode>>,
@@ -161,10 +162,18 @@ fn restart_mission(
     *player = player::PlayerState::default();
     log.entries.clear();
     log.push("Mission restarted — Wave 1 incoming".into());
-    for ent in squads.iter() { commands.entity(ent).despawn(); }
-    for ent in enemies.iter() { commands.entity(ent).despawn(); }
-    for ent in effects.iter() { commands.entity(ent).despawn(); }
-    for ent in markers.iter() { commands.entity(ent).despawn(); }
+    for ent in squads.iter() {
+        commands.entity(ent).despawn();
+    }
+    for ent in enemies.iter() {
+        commands.entity(ent).despawn();
+    }
+    for ent in effects.iter() {
+        commands.entity(ent).despawn();
+    }
+    for ent in markers.iter() {
+        commands.entity(ent).despawn();
+    }
     world::spawn_squads_inner(&mut commands, &mut meshes, &mut materials);
     enemy::spawn_wave(&mut commands, &mut meshes, &mut materials, 1);
 }
@@ -200,7 +209,10 @@ fn check_mission_status(
     // Success condition: final wave cleared (M3: survive all waves).
     if wave.wave >= enemy::FINAL_WAVE && alive_enemies == 0 {
         mission.status = MissionStatus::Success;
-        log.push(format!("Mission success — {} kills, {} squads survived", mission.kills, alive_squads));
+        log.push(format!(
+            "Mission success — {} kills, {} squads survived",
+            mission.kills, alive_squads
+        ));
         if !research.end_xp_granted {
             research.end_xp_granted = true;
             research.grant_xp(alive_squads as u32 * research::XP_PER_SURVIVING_SQUAD);

@@ -22,7 +22,7 @@ pub const SERVICES: [&str; 5] = [
     "Digital ISR",
 ];
 
-#[derive(Resource)]
+#[derive(Resource, Default)]
 pub struct ResearchState {
     pub xp: u32,
     pub total_xp: u32,
@@ -30,18 +30,6 @@ pub struct ResearchState {
     pub services: u8,
     /// Whether mission-end survival XP has been granted.
     pub end_xp_granted: bool,
-}
-
-impl Default for ResearchState {
-    fn default() -> Self {
-        Self {
-            xp: 0,
-            total_xp: 0,
-            comms: [0; 5],
-            services: 0,
-            end_xp_granted: false,
-        }
-    }
 }
 
 pub const XP_PER_KILL: u32 = 10;

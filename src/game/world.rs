@@ -104,7 +104,11 @@ pub fn spawn_map(
 
 /// Decorative terrain: patchwork fields, ribbon roads, hedgerows and trees.
 /// Deterministic layout so the map reads the same every run.
-pub fn spawn_decorations(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials: ResMut<Assets<StandardMaterial>>) {
+pub fn spawn_decorations(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
     let unit = meshes.add(Cuboid::new(1.0, 1.0, 1.0));
     let field_colors = [
         Color::srgb(0.58, 0.64, 0.48),
@@ -116,7 +120,9 @@ pub fn spawn_decorations(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>
     for ix in -2i32..=2i32 {
         for iz in -2i32..=2i32 {
             let (x, z) = (ix as f32 * 15.0, iz as f32 * 15.0);
-            if x.abs() < 3.0 && z.abs() < 3.0 { continue; }
+            if x.abs() < 3.0 && z.abs() < 3.0 {
+                continue;
+            }
             commands.spawn((
                 Name::new("Field"),
                 Transform::from_xyz(x, 0.06, z).with_scale(Vec3::new(13.0, 0.12, 13.0)),
@@ -139,7 +145,11 @@ pub fn spawn_decorations(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>
             Name::new("Road"),
             Transform::from_translation(pos).with_scale(size),
             Mesh3d(unit.clone()),
-            MeshMaterial3d(materials.add(StandardMaterial { base_color: road, perceptual_roughness: 1.0, ..default() })),
+            MeshMaterial3d(materials.add(StandardMaterial {
+                base_color: road,
+                perceptual_roughness: 1.0,
+                ..default()
+            })),
         ));
     }
     // Hedgerows: low green walls between fields.
@@ -155,28 +165,49 @@ pub fn spawn_decorations(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>
             Name::new("Hedgerow"),
             Transform::from_translation(pos).with_scale(size),
             Mesh3d(unit.clone()),
-            MeshMaterial3d(materials.add(StandardMaterial { base_color: hedge, perceptual_roughness: 1.0, ..default() })),
+            MeshMaterial3d(materials.add(StandardMaterial {
+                base_color: hedge,
+                perceptual_roughness: 1.0,
+                ..default()
+            })),
         ));
     }
     // Trees: trunk + cone canopy.
     let trunk = Color::srgb(0.45, 0.35, 0.25);
     let canopy = Color::srgb(0.32, 0.48, 0.30);
     for (x, z) in [
-        (-30.0, -25.0), (-24.0, 12.0), (-12.0, -28.0), (4.0, -30.0), (20.0, -25.0),
-        (30.0, -12.0), (28.0, 14.0), (18.0, 28.0), (-4.0, 30.0), (-28.0, 28.0),
-        (-32.0, 2.0), (32.0, 4.0),
+        (-30.0, -25.0),
+        (-24.0, 12.0),
+        (-12.0, -28.0),
+        (4.0, -30.0),
+        (20.0, -25.0),
+        (30.0, -12.0),
+        (28.0, 14.0),
+        (18.0, 28.0),
+        (-4.0, 30.0),
+        (-28.0, 28.0),
+        (-32.0, 2.0),
+        (32.0, 4.0),
     ] {
         commands.spawn((
             Name::new("Tree"),
             Transform::from_xyz(x, 0.8, z),
             Mesh3d(meshes.add(Cuboid::new(0.8, 1.6, 0.8))),
-            MeshMaterial3d(materials.add(StandardMaterial { base_color: trunk, perceptual_roughness: 1.0, ..default() })),
+            MeshMaterial3d(materials.add(StandardMaterial {
+                base_color: trunk,
+                perceptual_roughness: 1.0,
+                ..default()
+            })),
         ));
         commands.spawn((
             Name::new("Canopy"),
             Transform::from_xyz(x, 2.6, z),
             Mesh3d(meshes.add(Cone::new(2.2, 3.4))),
-            MeshMaterial3d(materials.add(StandardMaterial { base_color: canopy, perceptual_roughness: 1.0, ..default() })),
+            MeshMaterial3d(materials.add(StandardMaterial {
+                base_color: canopy,
+                perceptual_roughness: 1.0,
+                ..default()
+            })),
         ));
     }
 }

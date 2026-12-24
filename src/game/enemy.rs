@@ -175,6 +175,7 @@ pub fn spawn_enemies(
 }
 
 /// Spawn the next wave after the cooldown, or do nothing.
+#[allow(clippy::too_many_arguments)]
 pub fn manage_waves(
     mut commands: Commands,
     time: Res<Time>,
@@ -185,23 +186,39 @@ pub fn manage_waves(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
-    if !clock.running { return; }
+    if !clock.running {
+        return;
+    }
     if wave.phase == WavePhase::Active {
         let alive = enemies.iter().filter(|e| e.hp > 0).count();
         if alive == 0 && wave.wave < FINAL_WAVE {
             wave.phase = WavePhase::Cooldown;
             wave.cooldown = WAVE_COOLDOWN;
-            log.push(format!("Wave {} cleared — next wave in {:.0}s", wave.wave, WAVE_COOLDOWN));
+            log.push(format!(
+                "Wave {} cleared — next wave in {:.0}s",
+                wave.wave, WAVE_COOLDOWN
+            ));
         }
         return;
     }
-    if wave.cooldown == f32::MAX { return; } // final wave cleared
+    if wave.cooldown == f32::MAX {
+        return;
+    } // final wave cleared
     wave.cooldown -= time.delta_secs() * clock.speed;
     if wave.cooldown <= 0.0 {
         wave.wave += 1;
         wave.phase = WavePhase::Active;
         spawn_wave(&mut commands, &mut meshes, &mut materials, wave.wave);
-        log.push(format!("⚠ Wave {} incoming ({} enemies{})", wave.wave, wave_size(wave.wave), if wave.wave >= 2 { " — EW jammers active" } else { "" }));
+        log.push(format!(
+            "⚠ Wave {} incoming ({} enemies{})",
+            wave.wave,
+            wave_size(wave.wave),
+            if wave.wave >= 2 {
+                " — EW jammers active"
+            } else {
+                ""
+            }
+        ));
     }
 }
 
@@ -217,28 +234,46 @@ pub fn enemy_ai(
     mut enemies: Query<(Entity, &mut Enemy, &mut Transform), Without<Squad>>,
     squads: Query<(&Squad, &Transform), Without<Enemy>>,
 ) {
-    if !clock.running { return; }
+    if !clock.running {
+        return;
+    }
     let dt = time.delta_secs() * clock.speed;
-    let targets: Vec<Vec3> = squads.iter().filter(|(s, _)| s.hp > 0).map(|(_, t)| t.translation).collect();
-    if targets.is_empty() { return; }
+    let targets: Vec<Vec3> = squads
+        .iter()
+        .filter(|(s, _)| s.hp > 0)
+        .map(|(_, t)| t.translation)
+        .collect();
+    if targets.is_empty() {
+        return;
+    }
     let positions: Vec<Vec3> = enemies.iter().map(|(_, _, t)| t.translation).collect();
     let mut to_remove = Vec::new();
     for (ent, enemy, mut transform) in enemies.iter_mut() {
-        if enemy.hp <= 0 { to_remove.push(ent); continue; }
+        if enemy.hp <= 0 {
+            to_remove.push(ent);
+            continue;
+        }
         let mut best_dist = f32::MAX;
         let mut best_pos = None;
         for pos in targets.iter() {
             let d = transform.translation.distance(*pos);
-            if d < best_dist { best_dist = d; best_pos = Some(*pos); }
+            if d < best_dist {
+                best_dist = d;
+                best_pos = Some(*pos);
+            }
         }
         let Some(target_pos) = best_pos else { continue };
         let dir = (target_pos - transform.translation).normalize_or_zero();
         // Separation: push away from neighbouring enemies within 3 units.
         let mut sep = Vec3::ZERO;
         for p in positions.iter() {
-            if *p == transform.translation { continue; }
+            if *p == transform.translation {
+                continue;
+            }
             let d = transform.translation.distance(*p);
-            if d > 0.01 && d < 3.0 { sep += (transform.translation - *p) / d * (3.0 - d) * 0.5; }
+            if d > 0.01 && d < 3.0 {
+                sep += (transform.translation - *p) / d * (3.0 - d) * 0.5;
+            }
         }
         if best_dist > enemy.attack_range {
             transform.translation += dir * enemy.move_speed * dt + sep * dt;
@@ -249,7 +284,9 @@ pub fn enemy_ai(
             transform.rotation = Quat::from_rotation_y((-dir.x).atan2(-dir.z));
         }
     }
-    for ent in to_remove { commands.entity(ent).despawn(); }
+    for ent in to_remove {
+        commands.entity(ent).despawn();
+    }
 }
 
 /// Whether a squad at `pos` is inside any EW jamming field.
@@ -297,6 +334,7 @@ pub fn has_shared_spotter(
 /// range (`link_range`, widened by VHF/LTE) — shared contacts deal +1
 /// damage. Kills grant XP and spawn feedback bursts; dead enemies are
 /// despawned by `enemy_ai`.
+#[allow(clippy::too_many_arguments)]
 pub fn resolve_combat(
     mut commands: Commands,
     time: Res<Time>,
@@ -309,22 +347,44 @@ pub fn resolve_combat(
     mut enemies: Query<(Entity, &mut Enemy, &Transform)>,
     mut squads: Query<(Entity, &mut Squad, &Transform)>,
 ) {
-    if !clock.running { return; }
+    if !clock.running {
+        return;
+    }
     let dt = time.delta_secs() * clock.speed;
     let range = research.squad_attack_range();
     let link_range = research.link_range();
-    let enemy_info: Vec<(Vec3, bool)> = enemies.iter().filter(|(_, e, _)| e.hp > 0).map(|(_, e, t)| (t.translation, e.ew)).collect();
-    let enemy_positions: Vec<(Entity, Vec3)> = enemies.iter().filter(|(_, e, _)| e.hp > 0).map(|(ent, _, t)| (ent, t.translation)).collect();
-    let squad_positions: Vec<(Entity, Vec3)> = squads.iter().filter(|(_, s, _)| s.hp > 0).map(|(ent, _, t)| (ent, t.translation)).collect();
+    let enemy_info: Vec<(Vec3, bool)> = enemies
+        .iter()
+        .filter(|(_, e, _)| e.hp > 0)
+        .map(|(_, e, t)| (t.translation, e.ew))
+        .collect();
+    let enemy_positions: Vec<(Entity, Vec3)> = enemies
+        .iter()
+        .filter(|(_, e, _)| e.hp > 0)
+        .map(|(ent, _, t)| (ent, t.translation))
+        .collect();
+    let squad_positions: Vec<(Entity, Vec3)> = squads
+        .iter()
+        .filter(|(_, s, _)| s.hp > 0)
+        .map(|(ent, _, t)| (ent, t.translation))
+        .collect();
 
     // Squads fire (cooldown-gated).
     for (ent, mut squad, squad_transform) in squads.iter_mut() {
-        if squad.hp <= 0 { continue; }
+        if squad.hp <= 0 {
+            continue;
+        }
         squad.attack_timer -= dt;
-        if squad.attack_timer > 0.0 { continue; }
+        if squad.attack_timer > 0.0 {
+            continue;
+        }
         let sq_pos = squad_transform.translation;
         // Other live squads, whose spotted contacts this squad may share.
-        let other_positions: Vec<Vec3> = squad_positions.iter().filter(|(e, _)| *e != ent).map(|(_, p)| *p).collect();
+        let other_positions: Vec<Vec3> = squad_positions
+            .iter()
+            .filter(|(e, _)| *e != ent)
+            .map(|(_, p)| *p)
+            .collect();
         let mut best_dist = f32::MAX;
         let mut best_enemy: Option<Entity> = None;
         let mut best_shared = false;
@@ -333,21 +393,48 @@ pub fn resolve_combat(
             let shared = has_shared_spotter(sq_pos, *epos, &other_positions, range, link_range);
             if direct || shared {
                 let d = sq_pos.distance(*epos);
-                if d < best_dist { best_dist = d; best_enemy = Some(*eent); best_shared = shared; }
+                if d < best_dist {
+                    best_dist = d;
+                    best_enemy = Some(*eent);
+                    best_shared = shared;
+                }
             }
         }
-        let Some(eent) = best_enemy else { continue; };
+        let Some(eent) = best_enemy else {
+            continue;
+        };
         let mut dmg = research.jammed_damage(research.squad_damage(), jammed(sq_pos, &enemy_info));
-        if best_shared { dmg += 1; } // shared sensor contact: +1 damage
-        let Ok((_, mut enemy, et)) = enemies.get_mut(eent) else { continue; };
+        if best_shared {
+            dmg += 1;
+        } // shared sensor contact: +1 damage
+        let Ok((_, mut enemy, et)) = enemies.get_mut(eent) else {
+            continue;
+        };
         enemy.hp -= dmg;
         squad.attack_timer = research.attack_cooldown();
-        super::effects::spawn_tracer(&mut commands, &mut meshes, &mut materials, sq_pos, et.translation, Color::srgb(0.95, 0.85, 0.45));
+        super::effects::spawn_tracer(
+            &mut commands,
+            &mut meshes,
+            &mut materials,
+            sq_pos,
+            et.translation,
+            Color::srgb(0.95, 0.85, 0.45),
+        );
         if enemy.hp <= 0 {
             research.grant_xp(super::research::XP_PER_KILL);
             mission.kills += 1;
-            super::effects::spawn_burst(&mut commands, &mut meshes, &mut materials, et.translation, Color::srgb(0.95, 0.45, 0.35));
-            log.push(format!("{} destroyed an enemy (+{} XP)", squad.name, super::research::XP_PER_KILL));
+            super::effects::spawn_burst(
+                &mut commands,
+                &mut meshes,
+                &mut materials,
+                et.translation,
+                Color::srgb(0.95, 0.45, 0.35),
+            );
+            log.push(format!(
+                "{} destroyed an enemy (+{} XP)",
+                squad.name,
+                super::research::XP_PER_KILL
+            ));
         }
     }
 
@@ -380,7 +467,13 @@ pub fn resolve_combat(
             let was_alive = squad.hp > 0;
             squad.hp = (squad.hp - enemy.attack_damage).max(0);
             enemy.attack_timer = enemy.attack_cooldown;
-            super::effects::spawn_burst(&mut commands, &mut meshes, &mut materials, st.translation, Color::srgb(0.95, 0.65, 0.35));
+            super::effects::spawn_burst(
+                &mut commands,
+                &mut meshes,
+                &mut materials,
+                st.translation,
+                Color::srgb(0.95, 0.65, 0.35),
+            );
             if was_alive && squad.hp == 0 {
                 log.push(format!("✖ {} lost", squad.name));
             }
@@ -405,10 +498,28 @@ mod tests {
         // 19 from the firing squad — out of base link range 18, no sharing.
         let far_enemy = Vec3::new(25.0, 0.0, 0.0);
         let far_spotter = vec![Vec3::new(19.0, 0.0, 0.0)];
-        assert!(!has_shared_spotter(firing, far_enemy, &far_spotter, 6.0, 18.0));
+        assert!(!has_shared_spotter(
+            firing,
+            far_enemy,
+            &far_spotter,
+            6.0,
+            18.0
+        ));
         // Wider comms range (e.g. LTE max) brings the far spotter into reach.
-        assert!(has_shared_spotter(firing, far_enemy, &far_spotter, 6.0, 36.0));
+        assert!(has_shared_spotter(
+            firing,
+            far_enemy,
+            &far_spotter,
+            6.0,
+            36.0
+        ));
         // A spotter that cannot itself see the enemy shares nothing.
-        assert!(!has_shared_spotter(firing, far_enemy, &[Vec3::new(12.0, 0.0, 0.0)], 6.0, 36.0));
+        assert!(!has_shared_spotter(
+            firing,
+            far_enemy,
+            &[Vec3::new(12.0, 0.0, 0.0)],
+            6.0,
+            36.0
+        ));
     }
 }

@@ -1,8 +1,8 @@
 //! Transient combat feedback: expanding rings on kills/hits and short
 //! tracer lines when a squad fires. Effects freeze with the sim clock.
 
-use bevy::prelude::*;
 use super::SimClock;
+use bevy::prelude::*;
 
 #[derive(Component)]
 pub struct Effect {
@@ -20,7 +20,12 @@ pub fn spawn_burst(
     color: Color,
 ) {
     commands.spawn((
-        Effect { age: 0.0, lifetime: 0.6, grow: true, base_scale: Vec3::splat(1.0) },
+        Effect {
+            age: 0.0,
+            lifetime: 0.6,
+            grow: true,
+            base_scale: Vec3::splat(1.0),
+        },
         Transform::from_translation(pos + Vec3::Y * 0.6)
             .with_rotation(Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2)),
         Mesh3d(meshes.add(Torus::new(1.2, 0.18))),
@@ -46,7 +51,12 @@ pub fn spawn_tracer(
     let dir = (b - a).normalize_or_zero();
     let len = a.distance(b);
     commands.spawn((
-        Effect { age: 0.0, lifetime: 0.15, grow: false, base_scale: Vec3::new(0.08, 0.08, len) },
+        Effect {
+            age: 0.0,
+            lifetime: 0.15,
+            grow: false,
+            base_scale: Vec3::new(0.08, 0.08, len),
+        },
         Transform::from_translation(mid).with_rotation(Quat::from_rotation_arc(Vec3::Z, dir)),
         Mesh3d(meshes.add(Cuboid::new(1.0, 1.0, 1.0))),
         MeshMaterial3d(materials.add(StandardMaterial {
@@ -64,7 +74,9 @@ pub fn update_effects(
     clock: Res<SimClock>,
     mut effects: Query<(Entity, &mut Effect, &mut Transform)>,
 ) {
-    if !clock.running { return; }
+    if !clock.running {
+        return;
+    }
     let dt = time.delta_secs() * clock.speed;
     for (ent, mut effect, mut transform) in effects.iter_mut() {
         effect.age += dt;

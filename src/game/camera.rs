@@ -78,33 +78,43 @@ pub fn camera_control(
 
     // Drag pan with the middle button (cursor delta, scaled by zoom).
     if mouse.pressed(MouseButton::Middle) {
-        if let Some(window) = windows.iter().next() {
-            if let Some(cursor) = window.cursor_position() {
-                if let Some(prev) = rig.last_cursor {
-                    let delta = cursor - prev;
-                    // Screen up (cursor y increases) pans north (-Z).
-                    let world = Quat::from_rotation_y(rig.yaw)
-                        * Vec3::new(-delta.x, 0.0, -delta.y) * rig.distance * 0.006;
-                    rig.target += world;
-                    clamp_target(&mut rig.target);
-                }
-                rig.last_cursor = Some(cursor);
+        if let Some(window) = windows.iter().next()
+            && let Some(cursor) = window.cursor_position()
+        {
+            if let Some(prev) = rig.last_cursor {
+                let delta = cursor - prev;
+                // Screen up (cursor y increases) pans north (-Z).
+                let world = Quat::from_rotation_y(rig.yaw)
+                    * Vec3::new(-delta.x, 0.0, -delta.y)
+                    * rig.distance
+                    * 0.006;
+                rig.target += world;
+                clamp_target(&mut rig.target);
             }
+            rig.last_cursor = Some(cursor);
         }
     } else {
         rig.last_cursor = None;
     }
 
     // Rotate view: Z / X turn the camera around the target.
-    if keyboard.pressed(KeyCode::KeyZ) { rig.yaw += 0.9 * dt; }
-    if keyboard.pressed(KeyCode::KeyX) { rig.yaw -= 0.9 * dt; }
+    if keyboard.pressed(KeyCode::KeyZ) {
+        rig.yaw += 0.9 * dt;
+    }
+    if keyboard.pressed(KeyCode::KeyX) {
+        rig.yaw -= 0.9 * dt;
+    }
 
     let mut zoom_delta = 0.0;
     for ev in scroll.read() {
         zoom_delta -= ev.y;
     }
-    if keyboard.pressed(KeyCode::KeyQ) { zoom_delta += 1.0; }
-    if keyboard.pressed(KeyCode::KeyE) { zoom_delta -= 1.0; }
+    if keyboard.pressed(KeyCode::KeyQ) {
+        zoom_delta += 1.0;
+    }
+    if keyboard.pressed(KeyCode::KeyE) {
+        zoom_delta -= 1.0;
+    }
     if zoom_delta != 0.0 {
         rig.target_distance = (rig.target_distance - zoom_delta * ZOOM_SPEED * dt * 0.1)
             .clamp(MIN_DISTANCE, MAX_DISTANCE);
