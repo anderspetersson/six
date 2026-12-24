@@ -95,13 +95,13 @@ pub fn hud(
                 let lvl = research.comms[i];
                 let cost = research::comms_cost(lvl + 1);
                 let maxed = lvl >= research::COMMS_MAX_LEVEL;
-                let label = if maxed { format!("{} Lv{} (max)", name, lvl) } else { format!("{} Lv{} → {} ({} XP)", name, lvl, lvl + 1, cost) };
+                let label = if maxed { format!("{} Lv{} (max) · {}", name, lvl, research::branch_effect(i, lvl)) } else { format!("{} Lv{} → {} ({} XP) · {}", name, lvl, lvl + 1, cost, research::branch_effect(i, lvl + 1)) };
                 if maxed || research.xp < cost { ui.label(&label); } else if ui.button(&label).clicked() { research.buy_comms(i); }
             }
             let next = research.services + 1;
             if next <= 5 {
                 let cost = research::service_cost(next);
-                let label = format!("Service Lv{}: {} ({} XP)", next, research::SERVICES[(next - 1) as usize], cost);
+                let label = format!("Service Lv{}: {} ({} XP) · {}", next, research::SERVICES[(next - 1) as usize], cost, research::service_effect(next));
                 if research.xp < cost { ui.label(&label); } else if ui.button(&label).clicked() { research.buy_service(); }
             } else { ui.label("Services: max level"); }
         });

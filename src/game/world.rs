@@ -11,8 +11,8 @@ pub struct Squad {
     pub id: u32,
     pub name: &'static str,
     pub hp: i32,
+    /// Fixed squad HP. No research (communications or otherwise) raises it.
     pub max_hp: i32,
-    pub base_max_hp: i32,
     /// Ground destination ordered by the player, if any.
     pub destination: Option<Vec3>,
     /// Seconds until the squad can fire again.
@@ -228,7 +228,6 @@ pub fn spawn_squads_inner(
                     name,
                     hp: 10,
                     max_hp: 10,
-                    base_max_hp: 10,
                     destination: None,
                     attack_timer: 0.0,
                 },

@@ -259,11 +259,44 @@ pub fn jammed(pos: Vec3, enemies: &[(Vec3, bool)]) -> bool {
         .any(|(epos, ew)| *ew && pos.distance(*epos) <= JAM_RADIUS)
 }
 
-/// Resolve combat: squads fire at the nearest enemy in range (research sets
-/// range/damage/cooldown, jam fields reduce damage unless HF is researched),
-/// enemies hit the nearest squad on their cooldown. BFT coordinated fire
-/// adds +1 when two or more squads engage the same enemy. Kills grant XP
-/// and spawn feedback bursts; dead enemies are despawned by `enemy_ai`.
+/// Whether a squad directly spots an enemy: the enemy is within the squad's
+/// own attack/sensor range.
+pub fn spots_enemy(squad_pos: Vec3, enemy_pos: Vec3, attack_range: f32) -> bool {
+    squad_pos.distance(enemy_pos) <= attack_range
+}
+
+/// Whether two squads are within communication range of each other, so one
+/// can share sensor information with the other. Based solely on comms
+/// range (`ResearchState::link_range`, widened by VHF and LTE) — not on
+/// BFT/services.
+pub fn can_share_sensor(firing_pos: Vec3, spotter_pos: Vec3, link_range: f32) -> bool {
+    firing_pos.distance(spotter_pos) <= link_range
+}
+
+/// Whether some *other* squad spots `enemy_pos` and is within comms range
+/// of `firing_pos`, so the firing squad can engage a contact it cannot
+/// itself spot (shared sensor information).
+pub fn has_shared_spotter(
+    firing_pos: Vec3,
+    enemy_pos: Vec3,
+    other_squad_positions: &[Vec3],
+    attack_range: f32,
+    link_range: f32,
+) -> bool {
+    other_squad_positions.iter().any(|spotter_pos| {
+        spots_enemy(*spotter_pos, enemy_pos, attack_range)
+            && can_share_sensor(firing_pos, *spotter_pos, link_range)
+    })
+}
+
+/// Resolve combat: squads fire at the nearest enemy they can engage
+/// (research sets range/damage/cooldown, jam fields reduce damage unless
+/// HF is researched), enemies hit the nearest squad on their cooldown.
+/// A squad engages an enemy directly if it spots it (within attack range),
+/// or via sensor sharing if another squad spots it and is within comms
+/// range (`link_range`, widened by VHF/LTE) — shared contacts deal +1
+/// damage. Kills grant XP and spawn feedback bursts; dead enemies are
+/// despawned by `enemy_ai`.
 pub fn resolve_combat(
     mut commands: Commands,
     time: Res<Time>,
@@ -279,29 +312,33 @@ pub fn resolve_combat(
     if !clock.running { return; }
     let dt = time.delta_secs() * clock.speed;
     let range = research.squad_attack_range();
+    let link_range = research.link_range();
     let enemy_info: Vec<(Vec3, bool)> = enemies.iter().filter(|(_, e, _)| e.hp > 0).map(|(_, e, t)| (t.translation, e.ew)).collect();
+    let enemy_positions: Vec<(Entity, Vec3)> = enemies.iter().filter(|(_, e, _)| e.hp > 0).map(|(ent, _, t)| (ent, t.translation)).collect();
     let squad_positions: Vec<(Entity, Vec3)> = squads.iter().filter(|(_, s, _)| s.hp > 0).map(|(ent, _, t)| (ent, t.translation)).collect();
 
     // Squads fire (cooldown-gated).
-    for (_, mut squad, squad_transform) in squads.iter_mut() {
+    for (ent, mut squad, squad_transform) in squads.iter_mut() {
         if squad.hp <= 0 { continue; }
         squad.attack_timer -= dt;
         if squad.attack_timer > 0.0 { continue; }
         let sq_pos = squad_transform.translation;
+        // Other live squads, whose spotted contacts this squad may share.
+        let other_positions: Vec<Vec3> = squad_positions.iter().filter(|(e, _)| *e != ent).map(|(_, p)| *p).collect();
         let mut best_dist = f32::MAX;
         let mut best_enemy: Option<Entity> = None;
-        for (eent, enemy, et) in enemies.iter() {
-            if enemy.hp <= 0 { continue; }
-            let d = sq_pos.distance(et.translation);
-            if d <= range && d < best_dist { best_dist = d; best_enemy = Some(eent); }
+        let mut best_shared = false;
+        for (eent, epos) in &enemy_positions {
+            let direct = spots_enemy(sq_pos, *epos, range);
+            let shared = has_shared_spotter(sq_pos, *epos, &other_positions, range, link_range);
+            if direct || shared {
+                let d = sq_pos.distance(*epos);
+                if d < best_dist { best_dist = d; best_enemy = Some(*eent); best_shared = shared; }
+            }
         }
         let Some(eent) = best_enemy else { continue; };
-        // Coordinated fire: count other live squads also in range of this enemy.
-        let engagers = squad_positions.iter().filter(|(_, p)| {
-            enemies.get(eent).map(|(_, _, et)| p.distance(et.translation) <= range).unwrap_or(false)
-        }).count();
         let mut dmg = research.jammed_damage(research.squad_damage(), jammed(sq_pos, &enemy_info));
-        if research.coordinated_fire() && engagers >= 2 { dmg += 1; }
+        if best_shared { dmg += 1; } // shared sensor contact: +1 damage
         let Ok((_, mut enemy, et)) = enemies.get_mut(eent) else { continue; };
         enemy.hp -= dmg;
         squad.attack_timer = research.attack_cooldown();
@@ -348,5 +385,30 @@ pub fn resolve_combat(
                 log.push(format!("✖ {} lost", squad.name));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sensor_sharing_is_gated_by_comms_range() {
+        let firing = Vec3::new(0.0, 0.0, 0.0);
+        let enemy = Vec3::new(10.0, 0.0, 0.0);
+        // Spotter at 5: sees the enemy (range 6) and is 5 away from the
+        // firing squad — within base link range 18, so the contact is shared.
+        let spotter = vec![Vec3::new(5.0, 0.0, 0.0)];
+        assert!(has_shared_spotter(firing, enemy, &spotter, 6.0, 18.0));
+        assert!(!spots_enemy(firing, enemy, 6.0)); // firing squad alone cannot engage
+        // Enemy at 25, spotter at 19: spotter sees it (6 away) but is
+        // 19 from the firing squad — out of base link range 18, no sharing.
+        let far_enemy = Vec3::new(25.0, 0.0, 0.0);
+        let far_spotter = vec![Vec3::new(19.0, 0.0, 0.0)];
+        assert!(!has_shared_spotter(firing, far_enemy, &far_spotter, 6.0, 18.0));
+        // Wider comms range (e.g. LTE max) brings the far spotter into reach.
+        assert!(has_shared_spotter(firing, far_enemy, &far_spotter, 6.0, 36.0));
+        // A spotter that cannot itself see the enemy shares nothing.
+        assert!(!has_shared_spotter(firing, far_enemy, &[Vec3::new(12.0, 0.0, 0.0)], 6.0, 36.0));
     }
 }

@@ -135,21 +135,31 @@ Applied here:
 
 ### 7.1 Communications
 
+Research is **global**: buying a node raises the level for the whole battalion at once; there is no per-unit equipping UI. Effects:
+
 | Level | VHF | UHF | HF | Satcom | LTE |
 |---|---|---|---|---|---|
 | 1 | Old VHF | Old UHF | Old HF | GEO | 3G |
 | 2 | New VHF | New UHF | New HF | LEO | 3.5G |
 | 3 | New VHF with relay | Mesh UHF | HF with ALE | Star LEO  | 4G |
 
+- **VHF** — comms range: +4 per level (base 18). Wider range = squads can share sensor contacts farther apart.
+- **LTE** — comms range: **+6 per level**. LTE is a data link, so it widens the same link range that gates sensor sharing more than VHF does. **LTE does not raise squad HP** (issue #6 removed the old HP bonus — HP is fixed at 10).
+- **UHF** — squad speed: +1.2 per level.
+- **HF** — jam resistance (Lv2: immune).
+- **Satcom** — attack range +1.2 and damage +1 per level.
+
+**Sensor sharing** (issue #6): a squad engages an enemy directly if the enemy is within its own attack range. Otherwise, if another squad *spots* the enemy (within attack range) **and** is within **comms range** (`link_range`, widened by VHF/LTE), the contact is shared and the squad may engage it — dealing +1 damage. Sensor sharing is gated by **comms range only — not BFT**. BFT (Services Lv2) is about *friendly* positions (blue-force tracking), not enemy contacts; see issue #8 for the deferred BFT implementation.
+
 ### 7.2 Services
 
-| Level | Service
-|---|---|
-| 1 | Voice
-| 2 | BFT
-| 3 | Plans / Orders
-| 4 | Digital Fires
-| 5 | Digital ISR
+| Level | Service | Effect |
+|---|---|---|
+| 1 | Voice | Baseline |
+| 2 | BFT | Blue-force tracking — friendly positions shared (not yet implemented; tracked in issue #8) |
+| 3 | Plans / Orders | +1 attack range |
+| 4 | Digital Fires | +1 damage, faster fire |
+| 5 | Digital ISR | +1 damage, +1 speed |
 
 
 ---

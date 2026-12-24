@@ -49,7 +49,6 @@ impl Plugin for GamePlugin {
                     enemy::resolve_combat,
                     overlay::update_comms_overlay,
                     effects::update_effects,
-                    apply_research_hp,
                     restart_mission,
                     check_mission_status,
                 ),
@@ -132,21 +131,6 @@ impl EventLog {
 /// Set by the HUD restart button or the `R` key; consumed by `restart_mission`.
 #[derive(Resource, Default)]
 pub struct RestartRequested(pub bool);
-
-/// LTE raises squad max HP; heal by the same amount when it increases.
-fn apply_research_hp(
-    research: Res<research::ResearchState>,
-    mut squads: Query<&mut world::Squad>,
-) {
-    let bonus = research.hp_bonus();
-    for mut squad in squads.iter_mut() {
-        let target = squad.base_max_hp + bonus;
-        if squad.max_hp < target {
-            squad.hp = (squad.hp + (target - squad.max_hp)).min(target);
-            squad.max_hp = target;
-        }
-    }
-}
 
 /// Restart the mission from scratch (R key or HUD button).
 fn restart_mission(

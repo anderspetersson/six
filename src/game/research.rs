@@ -78,7 +78,7 @@ pub fn branch_effect(branch: usize, _level: u8) -> &'static str {
         UHF => "+1.2 squad speed",
         HF => "jam resistance (Lv2: immune)",
         SATCOM => "+1.2 attack range, +1 damage",
-        LTE => "+2 squad HP (heals)",
+        LTE => "+6 comms range (sensor sharing)",
         _ => "",
     }
 }
@@ -86,7 +86,7 @@ pub fn branch_effect(branch: usize, _level: u8) -> &'static str {
 pub fn service_effect(level: u8) -> &'static str {
     match level {
         1 => "Voice baseline",
-        2 => "BFT: coordinated fire (+1 dmg when 2+ squads engage)",
+        2 => "BFT: blue-force tracking (friendly positions)",
         3 => "Plans: +1 attack range",
         4 => "Digital Fires: +1 damage, faster fire",
         5 => "Digital ISR: +1 damage, +1 speed",
@@ -98,9 +98,13 @@ impl ResearchState {
     pub fn level(&self, branch: usize) -> u8 {
         self.comms.get(branch).copied().unwrap_or(0)
     }
-    /// How far a comms link can reach before it degrades (VHF).
+    /// How far a comms link can reach before it degrades. VHF and LTE both
+    /// widen it (LTE is a data link, so it helps more per level). This range
+    /// gates sensor sharing: a squad can only use a contact spotted by
+    /// another squad if the two are within link range. No comms upgrade
+    /// changes squad HP.
     pub fn link_range(&self) -> f32 {
-        18.0 + 4.0 * f32::from(self.level(VHF))
+        18.0 + 4.0 * f32::from(self.level(VHF)) + 6.0 * f32::from(self.level(LTE))
     }
     /// Extra squad movement speed (UHF + Digital ISR).
     pub fn squad_speed_bonus(&self) -> f32 {
@@ -120,20 +124,13 @@ impl ResearchState {
     pub fn attack_cooldown(&self) -> f32 {
         if self.services >= 4 { 1.1 } else { 1.6 }
     }
-    /// Bonus HP per squad from LTE (applied by the HP system, healing on purchase).
-    pub fn hp_bonus(&self) -> i32 {
-        2 * i32::from(self.level(LTE))
-    }
     pub fn jam_resistant(&self) -> bool {
         self.level(HF) >= 1
     }
     pub fn jam_immune(&self) -> bool {
         self.level(HF) >= 2
     }
-    pub fn coordinated_fire(&self) -> bool {
-        self.services >= 2
-    }
-    /// Damage a squad deals into a jam field, before the coordinated bonus.
+    /// Damage a squad deals into a jam field, before the shared-sensor bonus.
     pub fn jammed_damage(&self, base: i32, jammed: bool) -> i32 {
         if !jammed || self.jam_immune() {
             return base;
@@ -199,7 +196,6 @@ mod tests {
         assert_eq!(r.squad_damage(), 2);
         assert_eq!(r.attack_cooldown(), 1.6);
         assert!(!r.jam_resistant());
-        assert!(!r.coordinated_fire());
     }
 
     #[test]
@@ -210,6 +206,24 @@ mod tests {
         assert_eq!(r.link_range(), 22.0);
         assert!((r.squad_attack_range() - 7.2).abs() < 1e-6);
         assert_eq!(r.squad_damage(), 3);
+    }
+
+    #[test]
+    fn lte_widens_comms_range() {
+        // LTE is a communications upgrade: it widens link range so sensor
+        // contacts can be shared farther. It must not touch squad HP (there
+        // is no HP bonus to assert — link_range is the only LTE effect).
+        let mut r = with_xp(100);
+        assert!(r.buy_comms(LTE));
+        assert_eq!(r.link_range(), 24.0);
+        assert!(r.buy_comms(LTE));
+        assert!(r.buy_comms(LTE));
+        assert_eq!(r.link_range(), 36.0);
+        // VHF and LTE stack.
+        let mut r = with_xp(100);
+        assert!(r.buy_comms(VHF));
+        assert!(r.buy_comms(LTE));
+        assert_eq!(r.link_range(), 28.0);
     }
 
     #[test]
@@ -226,8 +240,7 @@ mod tests {
     fn services_stack() {
         let mut r = with_xp(200);
         assert!(r.buy_service()); // Voice
-        assert!(r.buy_service()); // BFT
-        assert!(r.coordinated_fire());
+        assert!(r.buy_service()); // BFT (friendly positions; no fire bonus)
         assert!(r.buy_service()); // Plans
         assert_eq!(r.squad_attack_range(), 7.0);
         assert!(r.buy_service()); // Digital Fires
