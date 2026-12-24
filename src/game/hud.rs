@@ -7,7 +7,7 @@ use bevy_egui::{EguiContexts, egui, egui::UiBuilder};
 
 use super::enemy::{Enemy, FINAL_WAVE, WaveState};
 use super::research::{self, ResearchState};
-use super::world::{HQNode, Squad};
+use super::world::{FRONT_LINE_X, HQ_POS, HQNode, MAP_FEATURES, Squad};
 use super::{EventLog, MissionState, MissionStatus, RestartRequested, SimClock, TICK_HZ};
 
 #[allow(clippy::too_many_arguments)]
@@ -75,7 +75,7 @@ pub fn hud(
     egui::Panel::right("mission").show(&mut ui, |ui| {
         ui.heading("Mission");
         ui.separator();
-        ui.label("Objective: Survive all waves — keep at least one squad alive.");
+        ui.label("Objective: Survive all waves — keep at least one squad alive. Defend the NATO eastern flank: hold west of the front line; waves enter from the east.");
         ui.monospace(format!("Wave {} / {}", wave.wave, FINAL_WAVE));
         if wave.phase == super::enemy::WavePhase::Cooldown && wave.cooldown < f32::MAX {
             ui.monospace(format!("Next wave in {:.1}s", wave.cooldown));
@@ -203,6 +203,26 @@ pub fn hud(
                     ui.label("Services: max level");
                 }
             });
+        ui.separator();
+        ui.heading("Map — NATO eastern flank");
+        ui.monospace(format!(
+            "Front line at x {:.0} · HQ west at ({:.0}, {:.0}) · waves enter from the east",
+            FRONT_LINE_X, HQ_POS.x, HQ_POS.z
+        ));
+        for feature in MAP_FEATURES {
+            let side = if feature.pos.x < FRONT_LINE_X {
+                "NATO"
+            } else {
+                "east of front line"
+            };
+            ui.monospace(format!(
+                "{} ({}) — x {:.0}, z {:.0}",
+                feature.name,
+                side,
+                feature.pos.x,
+                feature.pos.z
+            ));
+        }
         ui.separator();
         ui.heading(format!("HQ ({})", hqs.iter().count()));
         for _hq in &hqs {

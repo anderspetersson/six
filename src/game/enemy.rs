@@ -137,7 +137,20 @@ fn spawn_one(
     });
 }
 
-/// Spawn the given wave at a staggered row across the south edge.
+/// Spawn position of the `i`-th enemy of a wave of `n` enemies: a
+/// staggered column down the east edge (hostile side), so waves
+/// enter from the east and move west toward the NATO squads.
+pub fn enemy_spawn_position(i: usize, n: usize) -> Vec3 {
+    let spread = 12.0;
+    let z = if n == 1 {
+        0.0
+    } else {
+        (i as f32 / (n - 1) as f32 - 0.5) * spread * 2.0
+    };
+    Vec3::new(MAP_EXTENT - 6.0, 0.0, z + (i % 2) as f32 * 3.0)
+}
+
+/// Spawn the given wave along the east edge (hostile side).
 pub fn spawn_wave(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
@@ -145,20 +158,13 @@ pub fn spawn_wave(
     wave: u32,
 ) {
     let n = wave_size(wave);
-    let spread = 12.0;
     for i in 0..n {
-        let x = if n == 1 {
-            0.0
-        } else {
-            (i as f32 / (n - 1) as f32 - 0.5) * spread * 2.0
-        };
-        let z = -MAP_EXTENT + 6.0 + (i % 2) as f32 * 3.0;
         let ew = wave >= 2 && i % 3 == 2; // every third unit is EW from wave 2
         spawn_one(
             commands,
             meshes,
             materials,
-            Vec3::new(x, 0.0, z),
+            enemy_spawn_position(i, n),
             wave,
             i,
             ew,
@@ -210,7 +216,7 @@ pub fn manage_waves(
         wave.phase = WavePhase::Active;
         spawn_wave(&mut commands, &mut meshes, &mut materials, wave.wave);
         log.push(format!(
-            "⚠ Wave {} incoming ({} enemies{})",
+            "⚠ Wave {} incoming from the east ({} enemies{})",
             wave.wave,
             wave_size(wave.wave),
             if wave.wave >= 2 {
@@ -483,7 +489,27 @@ pub fn resolve_combat(
 
 #[cfg(test)]
 mod tests {
+    use super::super::world::{FRONT_LINE_X, enemy_side};
     use super::*;
+
+    #[test]
+    fn waves_enter_from_the_east() {
+        // Every spawn position is east of the front line, in a column
+        // down the east edge (z spread, x fixed at MAP_EXTENT - 6).
+        for n in [1usize, 3, 4, 5] {
+            for i in 0..n {
+                let pos = enemy_spawn_position(i, n);
+                assert!(
+                    enemy_side(pos.x),
+                    "spawn {pos:?} must be east of the front line"
+                );
+                assert!(pos.x > FRONT_LINE_X);
+                assert!(pos.x <= MAP_EXTENT);
+            }
+        }
+        assert_eq!(enemy_spawn_position(0, 1).x, MAP_EXTENT - 6.0);
+        assert!(enemy_spawn_position(0, 3).z < enemy_spawn_position(2, 3).z);
+    }
 
     #[test]
     fn sensor_sharing_is_gated_by_comms_range() {

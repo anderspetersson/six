@@ -8,6 +8,8 @@
 
 **Fantasy:** you're not the one shooting; you're the one making sure everyone else can coordinate. Every failure downstream (a strike called off, a unit going dark) traces back to your network.
 
+**Setting:** the map is the **NATO eastern flank** — a stylized eastern NATO frontier (Polish / Baltic side), not a generic flat field. NATO territory lies west of a marked front line; hostile forces lie east of it, and enemy waves enter from the east, moving west toward the squads. HQ sits on the west (NATO) side.
+
 **Art style:** low-poly, flat-shaded, blocky city-builder aesthetic (reference: angled top-down camera, sage/khaki/sand pastel palette, untextured geometry, dense information HUD) — applied to a stylized battlefield instead of a city.
 
 ### Pillars
@@ -69,6 +71,15 @@ graph TD
     N --> A
 ```
 
+### The map — NATO eastern flank (issue #3)
+
+The map is a recognizable eastern flank, rendered in the same low-poly style (§5):
+
+- **Orientation:** east is +X, north is -Z (the camera sits south, looking north). The front line runs north-south at `x = 18` (`FRONT_LINE_X` in `world.rs`); NATO territory is west of it, hostile territory east. The ground is split at the line — sage NATO ground west, darker hostile ground east — and the line itself is marked with an amber line and posts.
+- **Geography:** the **Baltic Sea** occupies the north-west, and the **Vistula** runs north-south through the map (both drawn as raised blue planes). Patchwork fields, hedgerows, trees, and supply roads fill the rest.
+- **Named places** (blocky cubes, listed in the HUD): Warsaw, Gdansk (coastal, by the Baltic Sea), Poznan, and Wroclaw are NATO-side cities; Bialystok and Lublin are forward positions just west of the front line; two enemy staging areas sit east of the line.
+- **Gameplay consequence:** HQ and all squad starting positions are west of the front line, and every enemy wave spawns in a column down the east edge, moving west — the mission is literally defending the flank: hold west of the line and keep at least one squad alive.
+
 ### Moment-to-moment (seconds–minutes)
 The escalation loop's atomic cycle, replayed every encounter: a friendly unit makes first contact with the attacker, and with no comms the spotter cannot share what it saw. You choose how the warning travels — **shout** (only units within voice range hear it), **run** (carry the warning on foot to the other units), or **engage** the enemy alone. Then it survives, and surviving earns XP to spend on better communications.
 
@@ -113,7 +124,7 @@ Between missions: spend earned XP on the research tree (§7), equip researched t
 From the reference image: **low-poly, blocky, flat-shaded, muted natural palette** (sage greens, khaki, sand, slate), simple extruded geometry with no textures, angled top-down camera, and a dense, dark, information-first HUD with small monospace-ish labels and scrolling lists.
 
 Applied here:
-- **World:** stylized battlefield — blocky farm buildings, hedgerows as low green walls, ribbon roads, fields as flat colored planes. Readable silhouette over realism.
+- **World:** the NATO eastern-flank map — split NATO/hostile ground along a marked front line, the Baltic Sea and the Vistula as blue planes, named Polish cities and forward positions (west) and enemy staging areas (east), plus hedgerows as low green walls, supply roads, and fields as flat colored planes. Readable silhouette over realism.
 - **Units:** small blocky vehicle counters (IFVs, trucks) — abstracted, not simulated soldier-by-soldier.
 - **The network overlay is the visual centerpiece:** emissive nodes, arcing link lines colored by quality (green/amber/red), thickness by capacity, pulse animations for active traffic. Jammers render as pulsing dark-red cones.
 - **UI:** dark panels over the 3D world, right-side scrolling contract list (directly analogous to the reference's campaign list), top bar with tick/clock/budget, bottom tool palette.
@@ -124,7 +135,7 @@ Applied here:
 
 | # | Scope | Exit criterion |
 |---|---|---|
-| M0 — Prototype | Flat map, 2–3 squads, no enemy AI. |
+| M0 — Prototype | NATO eastern-flank map (front line, HQ west, enemy entry from the east), 2–3 squads, no enemy AI. |
 | M1 — Prototype | 1 mission, 2-3 squads, one enemy AI, full HUD + overlay |  |
 | M2 — Research tree | 1 mission, research tree, XP earned, procurement |
 | M3 — Evolved enemy | The enemy gets harder and harder to beat, gains EW abilities |
