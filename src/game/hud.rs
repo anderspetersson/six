@@ -7,6 +7,7 @@ use bevy_egui::{EguiContexts, egui, egui::UiBuilder};
 
 use super::enemy::{Enemy, FINAL_WAVE, WaveState};
 use super::research::{self, ResearchState};
+use super::sigint::{SigintState, detect_emitters};
 use super::world::{FRONT_LINE_X, HQ_POS, HQNode, MAP_FEATURES, Squad};
 use super::{EventLog, MissionState, MissionStatus, RestartRequested, SimClock, TICK_HZ};
 
@@ -18,8 +19,9 @@ pub fn hud(
     log: Res<EventLog>,
     mut restart: ResMut<RestartRequested>,
     player: Res<super::player::PlayerState>,
-    squads: Query<(Entity, &Squad)>,
-    enemies: Query<&Enemy>,
+    mut sigint: ResMut<SigintState>,
+    squads: Query<(Entity, &Squad, &Transform)>,
+    enemies: Query<(&Enemy, &Transform)>,
     hqs: Query<&HQNode>,
     wave: Res<WaveState>,
     mut research: ResMut<ResearchState>,
@@ -59,6 +61,20 @@ pub fn hud(
                     clock.running = true;
                 }
             }
+            if research.level(research::EW_SENSORS) > 0 {
+                if ui
+                    .button(if sigint.open {
+                        "SIGINT (V): open"
+                    } else {
+                        "SIGINT (V)"
+                    })
+                    .clicked()
+                {
+                    sigint.open = !sigint.open;
+                }
+            } else {
+                ui.label("SIGINT locked — research EW Sensors");
+            }
             ui.separator();
             let status_color = match mission.status {
                 MissionStatus::InProgress => egui::Color32::from_rgb(220, 220, 180),
@@ -80,7 +96,7 @@ pub fn hud(
         if wave.phase == super::enemy::WavePhase::Cooldown && wave.cooldown < f32::MAX {
             ui.monospace(format!("Next wave in {:.1}s", wave.cooldown));
         }
-        let ew_alive = enemies.iter().filter(|e| e.hp > 0 && e.ew).count();
+        let ew_alive = enemies.iter().filter(|(e, _)| e.hp > 0 && e.ew).count();
         if ew_alive > 0 {
             ui.label(
                 egui::RichText::new(format!(
@@ -97,7 +113,7 @@ pub fn hud(
         ui.label(format!("Enemies alive: {}", mission.enemies_alive));
         ui.separator();
         ui.heading("Squads");
-        for (ent, squad) in &squads {
+        for (ent, squad, _) in &squads {
             let dead = squad.hp <= 0;
             let selected = player.selected == Some(ent);
             ui.group(|ui| {
@@ -148,6 +164,11 @@ pub fn hud(
             research.link_range(),
             jam_pct,
             research.attack_cooldown()
+        ));
+        ui.monospace(format!(
+            "sensor range {:.0} · EW Sensors Lv{}",
+            research.sensor_range(),
+            research.level(research::EW_SENSORS)
         ));
         ui.label(format!(
             "XP: {} (earned {})",
@@ -241,8 +262,54 @@ pub fn hud(
     });
 
     egui::Panel::bottom("hints").show(&mut ui, |ui| {
-        ui.monospace("WASD/arrows pan · scroll/Q-E zoom · Z/X rotate · middle-drag pan · click squad to select, click ground to move · Space pause · R restart · Esc deselect");
+        ui.monospace("WASD/arrows pan · scroll/Q-E zoom · Z/X rotate · middle-drag pan · click squad to select, click ground to move · Space pause · R restart · Esc deselect · V SIGINT view");
     });
+
+    if sigint.open && research.level(research::EW_SENSORS) > 0 {
+        let squad_positions: Vec<Vec3> = squads
+            .iter()
+            .filter(|(_, s, _)| s.hp > 0)
+            .map(|(_, _, t)| t.translation)
+            .collect();
+        let enemy_list: Vec<(Vec3, bool, u32)> = enemies
+            .iter()
+            .filter(|(e, _)| e.hp > 0)
+            .map(|(e, t)| (t.translation, e.ew, e.wave))
+            .collect();
+        let reports = detect_emitters(&squad_positions, &enemy_list, research.sensor_range());
+        egui::Area::new(egui::Id::new("sigint"))
+            .anchor(egui::Align2::LEFT_BOTTOM, [8.0, 40.0])
+            .show(&ui, |ui| {
+                ui.heading("SIGINT — emitters");
+                ui.monospace(format!(
+                    "{} emitters detected · sensor range {:.0} · V to close",
+                    reports.len(),
+                    research.sensor_range()
+                ));
+                egui::ScrollArea::vertical()
+                    .max_height(160.0)
+                    .id_salt("sigint_emitters")
+                    .show(ui, |ui| {
+                        for r in &reports {
+                            ui.monospace(format!(
+                                "{} W{} · {:.0}° · {:.0}m · {} dBm · {:.0} MHz{}",
+                                if r.is_jammer { "JAMMER" } else { "EMITTER" },
+                                r.wave,
+                                r.bearing_deg,
+                                r.distance,
+                                r.signal_dbm,
+                                r.frequency_mhz,
+                                if r.is_jammer { " ⚠" } else { "" }
+                            ));
+                            let bar = (((r.signal_dbm + 80.0) / 60.0 * 20.0) as usize).clamp(0, 20);
+                            ui.monospace(format!("{} {}", "█".repeat(bar), "·".repeat(20 - bar)));
+                        }
+                        if reports.is_empty() {
+                            ui.monospace("No emitters in sensor range.");
+                        }
+                    });
+            });
+    }
 
     match mission.status {
         MissionStatus::Success => {

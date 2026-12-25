@@ -2,7 +2,8 @@
 //!
 //! XP is earned from kills and surviving squads (M2 scope: 1 mission,
 //! research tree, XP earned, procurement). The tree has two branches:
-//! communications tech (VHF/UHF/HF/Satcom/LTE, 3 levels each per GDD §7.1)
+//! communications tech (VHF/UHF/HF/Satcom/LTE/EW Sensors, 3 levels each
+//! per GDD §7.1)
 //! and services (Voice, BFT, Plans/Orders, Digital Fires, Digital ISR, 5
 //! levels per GDD §7.2). Purchasing a node is "procurement" — it spends XP
 //! and raises the level.
@@ -10,7 +11,7 @@
 use bevy::prelude::*;
 
 /// GDD §7.1 — communications branches. Level index == current level (0 = none).
-pub const COMMS_BRANCHES: [&str; 5] = ["VHF", "UHF", "HF", "Satcom", "LTE"];
+pub const COMMS_BRANCHES: [&str; 6] = ["VHF", "UHF", "HF", "Satcom", "LTE", "EW Sensors"];
 pub const COMMS_MAX_LEVEL: u8 = 3;
 
 /// GDD §7.2 — services, indexed by level (1..=5).
@@ -26,7 +27,7 @@ pub const SERVICES: [&str; 5] = [
 pub struct ResearchState {
     pub xp: u32,
     pub total_xp: u32,
-    pub comms: [u8; 5],
+    pub comms: [u8; 6],
     pub services: u8,
     /// Whether mission-end survival XP has been granted.
     pub end_xp_granted: bool,
@@ -58,6 +59,8 @@ pub const UHF: usize = 1;
 pub const HF: usize = 2;
 pub const SATCOM: usize = 3;
 pub const LTE: usize = 4;
+/// Issue #1 — EW / SIGINT sensors branch.
+pub const EW_SENSORS: usize = 5;
 
 /// Human-readable effect of one level of a branch / service, for the HUD.
 pub fn branch_effect(branch: usize, _level: u8) -> &'static str {
@@ -67,6 +70,7 @@ pub fn branch_effect(branch: usize, _level: u8) -> &'static str {
         HF => "jam resistance (Lv2: immune)",
         SATCOM => "+1.2 attack range, +1 damage",
         LTE => "+6 comms range (sensor sharing)",
+        EW_SENSORS => "+6 sensor range (SIGINT view)",
         _ => "",
     }
 }
@@ -117,6 +121,13 @@ impl ResearchState {
     }
     pub fn jam_immune(&self) -> bool {
         self.level(HF) >= 2
+    }
+    /// How far a squad's EW sensor can detect an emitter (issue #1).
+    /// 0 without EW Sensors; +6 per level (6 / 12 / 18). Detection beyond
+    /// `squad_attack_range` lets a squad engage a contact it cannot itself
+    /// see with its weapon, and unlocks the SIGINT view.
+    pub fn sensor_range(&self) -> f32 {
+        6.0 * f32::from(self.level(EW_SENSORS))
     }
     /// Damage a squad deals into a jam field, before the shared-sensor bonus.
     pub fn jammed_damage(&self, base: i32, jammed: bool) -> i32 {
@@ -222,6 +233,25 @@ mod tests {
         assert_eq!(r.jammed_damage(4, true), 3); // Lv1: -1
         assert!(r.buy_comms(HF));
         assert_eq!(r.jammed_damage(4, true), 4); // Lv2: immune
+    }
+
+    #[test]
+    fn ew_sensors_widen_detection_and_unlock_sigint() {
+        // No EW Sensors: no sensor range, SIGINT view locked.
+        let r = ResearchState::default();
+        assert_eq!(r.sensor_range(), 0.0);
+        assert_eq!(r.level(EW_SENSORS), 0);
+        let mut r = with_xp(100);
+        assert!(r.buy_comms(EW_SENSORS));
+        assert_eq!(r.sensor_range(), 6.0);
+        assert!(r.buy_comms(EW_SENSORS));
+        assert_eq!(r.sensor_range(), 12.0);
+        assert!(r.buy_comms(EW_SENSORS));
+        assert_eq!(r.sensor_range(), 18.0);
+        // EW Sensors do not touch link range or fire stats.
+        assert_eq!(r.link_range(), 18.0);
+        assert_eq!(r.squad_attack_range(), 6.0);
+        assert_eq!(r.squad_damage(), 2);
     }
 
     #[test]

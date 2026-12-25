@@ -9,6 +9,7 @@ pub mod hud;
 pub mod overlay;
 pub mod player;
 pub mod research;
+pub mod sigint;
 pub mod world;
 
 use bevy::prelude::*;
@@ -24,6 +25,7 @@ impl Plugin for GamePlugin {
             .init_resource::<RestartRequested>()
             .init_resource::<player::PlayerState>()
             .init_resource::<research::ResearchState>()
+            .init_resource::<sigint::SigintState>()
             .init_resource::<enemy::WaveState>()
             .init_resource::<camera::CameraRig>()
             .add_systems(
@@ -52,6 +54,10 @@ impl Plugin for GamePlugin {
                     restart_mission,
                     check_mission_status,
                 ),
+            )
+            .add_systems(
+                Update,
+                (sigint::toggle_sigint_view, sigint::update_sigint_overlay),
             )
             .add_systems(
                 PostUpdate,
@@ -143,6 +149,7 @@ fn restart_mission(
     mut research: ResMut<research::ResearchState>,
     mut wave: ResMut<enemy::WaveState>,
     mut player: ResMut<player::PlayerState>,
+    mut sigint: ResMut<sigint::SigintState>,
     mut log: ResMut<EventLog>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
@@ -160,6 +167,7 @@ fn restart_mission(
     *research = research::ResearchState::default();
     *wave = enemy::WaveState::default();
     *player = player::PlayerState::default();
+    *sigint = sigint::SigintState::default();
     log.entries.clear();
     log.push("Mission restarted — Wave 1 incoming".into());
     for ent in squads.iter() {

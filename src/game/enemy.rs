@@ -359,6 +359,7 @@ pub fn resolve_combat(
     let dt = time.delta_secs() * clock.speed;
     let range = research.squad_attack_range();
     let link_range = research.link_range();
+    let sensor_range = research.sensor_range();
     let enemy_info: Vec<(Vec3, bool)> = enemies
         .iter()
         .filter(|(_, e, _)| e.hp > 0)
@@ -397,7 +398,8 @@ pub fn resolve_combat(
         for (eent, epos) in &enemy_positions {
             let direct = spots_enemy(sq_pos, *epos, range);
             let shared = has_shared_spotter(sq_pos, *epos, &other_positions, range, link_range);
-            if direct || shared {
+            let own_sensor = sq_pos.distance(*epos) <= sensor_range;
+            if direct || shared || own_sensor {
                 let d = sq_pos.distance(*epos);
                 if d < best_dist {
                     best_dist = d;

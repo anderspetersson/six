@@ -156,11 +156,14 @@ Research is **global**: buying a node raises the level for the whole battalion a
 
 - **VHF** — comms range: +4 per level (base 18). Wider range = squads can share sensor contacts farther apart.
 - **LTE** — comms range: **+6 per level**. LTE is a data link, so it widens the same link range that gates sensor sharing more than VHF does. **LTE does not raise squad HP** (issue #6 removed the old HP bonus — HP is fixed at 10).
+- **EW Sensors** — sensor range: **+6 per level** (6 / 12 / 18). The only branch that is not a comms range: it widens the sensor range in which an enemy emitter can be detected by a squad's own sensor (see the SIGINT view below).
 - **UHF** — squad speed: +1.2 per level.
 - **HF** — jam resistance (Lv2: immune).
 - **Satcom** — attack range +1.2 and damage +1 per level.
 
 **Sensor sharing** (issue #6): a squad engages an enemy directly if the enemy is within its own attack range. Otherwise, if another squad *spots* the enemy (within attack range) **and** is within **comms range** (`link_range`, widened by VHF/LTE), the contact is shared and the squad may engage it — dealing +1 damage. Sensor sharing is gated by **comms range only — not BFT**. BFT (Services Lv2) is about *friendly* positions (blue-force tracking), not enemy contacts; see issue #8 for the deferred BFT implementation.
+
+**SIGINT view (issue #1):** once EW Sensors is researched, pressing `V` (or the SIGINT button in the top bar) pulls up a SIGINT view: an emitter list — bearing, range, signal strength and frequency for every enemy emitter within sensor range — with a spectrum strip, and purple fan lines drawn from each detecting squad to its emitters on the world. A squad whose own sensor detects an enemy may engage it even beyond its weapon range.
 
 ### 7.2 Services
 
