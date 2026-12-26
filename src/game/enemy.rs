@@ -5,6 +5,7 @@
 //! overlapping links dark red on the comms overlay.
 
 use super::research::ResearchState;
+use super::terrain::{GroundAnchored, shift};
 use super::world::{MAP_EXTENT, Squad};
 use bevy::prelude::*;
 
@@ -78,10 +79,12 @@ impl Default for WaveState {
 
 pub const WAVE_COOLDOWN: f32 = 8.0;
 
+#[allow(clippy::too_many_arguments)] // Spawn helper: one param per spawn input.
 fn spawn_one(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
+    world: &bevytiles::config::WorldConfig,
     pos: Vec3,
     wave: u32,
     idx: usize,
@@ -101,6 +104,7 @@ fn spawn_one(
 
     let body = commands
         .spawn((
+            GroundAnchored { offset: 0.35 },
             Enemy {
                 hp,
                 max_hp: hp,
@@ -113,7 +117,7 @@ fn spawn_one(
                 wave,
             },
             Name::new(format!("Enemy W{} {}", wave, idx + 1)),
-            Transform::from_translation(pos + Vec3::Y * 0.35),
+            Transform::from_translation(shift(world, pos) + Vec3::Y * 0.35),
             Mesh3d(meshes.add(Cuboid::new(1.4, 0.7, 2.2))),
             MeshMaterial3d(materials.add(StandardMaterial {
                 base_color: enemy_color,
@@ -155,6 +159,7 @@ pub fn spawn_wave(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
+    world: &bevytiles::config::WorldConfig,
     wave: u32,
 ) {
     let n = wave_size(wave);
@@ -164,6 +169,7 @@ pub fn spawn_wave(
             commands,
             meshes,
             materials,
+            world,
             enemy_spawn_position(i, n),
             wave,
             i,
@@ -176,8 +182,9 @@ pub fn spawn_enemies(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    world: Res<bevytiles::config::WorldConfig>,
 ) {
-    spawn_wave(&mut commands, &mut meshes, &mut materials, 1);
+    spawn_wave(&mut commands, &mut meshes, &mut materials, &world, 1);
 }
 
 /// Spawn the next wave after the cooldown, or do nothing.
@@ -191,6 +198,7 @@ pub fn manage_waves(
     enemies: Query<&Enemy>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    world: Res<bevytiles::config::WorldConfig>,
 ) {
     if !clock.running {
         return;
@@ -214,7 +222,13 @@ pub fn manage_waves(
     if wave.cooldown <= 0.0 {
         wave.wave += 1;
         wave.phase = WavePhase::Active;
-        spawn_wave(&mut commands, &mut meshes, &mut materials, wave.wave);
+        spawn_wave(
+            &mut commands,
+            &mut meshes,
+            &mut materials,
+            &world,
+            wave.wave,
+        );
         log.push(format!(
             "⚠ Wave {} incoming from the east ({} enemies{})",
             wave.wave,
@@ -239,6 +253,7 @@ pub fn enemy_ai(
     // in one system no longer conflicts (B0001).
     mut enemies: Query<(Entity, &mut Enemy, &mut Transform), Without<Squad>>,
     squads: Query<(&Squad, &Transform), Without<Enemy>>,
+    world: Res<bevytiles::config::WorldConfig>,
 ) {
     if !clock.running {
         return;
@@ -259,32 +274,47 @@ pub fn enemy_ai(
             to_remove.push(ent);
             continue;
         }
+        // Movement is XZ-only: Y is set by `anchor_to_terrain`.
         let mut best_dist = f32::MAX;
         let mut best_pos = None;
         for pos in targets.iter() {
-            let d = transform.translation.distance(*pos);
+            let dx = pos.x - transform.translation.x;
+            let dz = pos.z - transform.translation.z;
+            let d = (dx * dx + dz * dz).sqrt();
             if d < best_dist {
                 best_dist = d;
                 best_pos = Some(*pos);
             }
         }
         let Some(target_pos) = best_pos else { continue };
-        let dir = (target_pos - transform.translation).normalize_or_zero();
+        let dir = Vec3::new(
+            target_pos.x - transform.translation.x,
+            0.0,
+            target_pos.z - transform.translation.z,
+        )
+        .normalize_or_zero();
         // Separation: push away from neighbouring enemies within 3 units.
         let mut sep = Vec3::ZERO;
         for p in positions.iter() {
             if *p == transform.translation {
                 continue;
             }
-            let d = transform.translation.distance(*p);
+            let dx = transform.translation.x - p.x;
+            let dz = transform.translation.z - p.z;
+            let d = (dx * dx + dz * dz).sqrt();
             if d > 0.01 && d < 3.0 {
-                sep += (transform.translation - *p) / d * (3.0 - d) * 0.5;
+                sep += Vec3::new(dx, 0.0, dz) / d * (3.0 - d) * 0.5;
             }
         }
         if best_dist > enemy.attack_range {
-            transform.translation += dir * enemy.move_speed * dt + sep * dt;
-            transform.translation.x = transform.translation.x.clamp(-MAP_EXTENT, MAP_EXTENT);
-            transform.translation.z = transform.translation.z.clamp(-MAP_EXTENT, MAP_EXTENT);
+            transform.translation.x += dir.x * enemy.move_speed * dt + sep.x * dt;
+            transform.translation.z += dir.z * enemy.move_speed * dt + sep.z * dt;
+            transform.translation.x = (transform.translation.x - world.origin_offset.x)
+                .clamp(-MAP_EXTENT, MAP_EXTENT)
+                + world.origin_offset.x;
+            transform.translation.z = (transform.translation.z - world.origin_offset.z)
+                .clamp(-MAP_EXTENT, MAP_EXTENT)
+                + world.origin_offset.z;
         }
         if dir != Vec3::ZERO {
             transform.rotation = Quat::from_rotation_y((-dir.x).atan2(-dir.z));

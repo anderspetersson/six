@@ -17,9 +17,11 @@ pub struct CameraRig {
 
 impl Default for CameraRig {
     fn default() -> Self {
-        // ~55° pitch above the horizon (GDD §2).
+        // ~55° pitch above the horizon (GDD §2). Target is the anchor
+        // (Warsaw) at fallback elevation until the terrain grids load.
+        let offset = super::terrain::anchor_offset(&super::terrain::world_config());
         Self {
-            target: Vec3::ZERO,
+            target: Vec3::new(offset.x, super::terrain::FALLBACK_GROUND_Y, offset.z),
             distance: 48.0,
             target_distance: 48.0,
             pitch: 55.0f32.to_radians(),
@@ -34,16 +36,27 @@ const MAX_DISTANCE: f32 = 90.0;
 const PAN_SPEED: f32 = 24.0; // units/s at distance 1
 const ZOOM_SPEED: f32 = 30.0;
 
-pub fn setup_camera(mut commands: Commands) {
+/// Spawn the camera at the anchor with the `TerrainCamera` marker, so
+/// bevytiles knows which camera to stream terrain around. The initial
+/// transform is set here (Startup) so the first `update_desired` sees
+/// a placed camera.
+pub fn setup_camera(mut commands: Commands, rig: Res<CameraRig>) {
+    let offset = Vec3::new(
+        0.0,
+        rig.distance * rig.pitch.sin(),
+        rig.distance * rig.pitch.cos(),
+    );
     commands.spawn((
+        bevytiles::config::TerrainCamera,
         Name::new("MainCamera"),
         Camera3d::default(),
-        Transform::default(),
+        Transform::from_translation(rig.target + offset),
     ));
 }
 
 /// Pan with WASD/arrows, zoom with scroll wheel or Q/E. Pan direction is
 /// camera-relative (projected onto the ground plane).
+#[allow(clippy::too_many_arguments)] // Bevy system: many system parameters.
 pub fn camera_control(
     mut rig: ResMut<CameraRig>,
     keyboard: Res<ButtonInput<KeyCode>>,
@@ -51,6 +64,9 @@ pub fn camera_control(
     windows: Query<&Window>,
     mut scroll: MessageReader<bevy::input::mouse::MouseWheel>,
     time: Res<Time>,
+    grids: Res<bevytiles::height::HeightGrids>,
+    world: Res<bevytiles::config::WorldConfig>,
+    anchor: Res<bevytiles::config::TerrainAnchor>,
     mut cameras: Query<(&mut Transform, &Camera)>,
 ) {
     let dt = time.delta_secs();
@@ -73,7 +89,7 @@ pub fn camera_control(
         let dir = Quat::from_rotation_y(rig.yaw) * move_dir.normalize_or_zero();
         let speed = PAN_SPEED * rig.distance * 0.02;
         rig.target += dir * speed * dt;
-        clamp_target(&mut rig.target);
+        clamp_target(&mut rig.target, &world);
     }
 
     // Drag pan with the middle button (cursor delta, scaled by zoom).
@@ -84,18 +100,22 @@ pub fn camera_control(
             if let Some(prev) = rig.last_cursor {
                 let delta = cursor - prev;
                 // Screen up (cursor y increases) pans north (-Z).
-                let world = Quat::from_rotation_y(rig.yaw)
+                let pan = Quat::from_rotation_y(rig.yaw)
                     * Vec3::new(-delta.x, 0.0, -delta.y)
                     * rig.distance
                     * 0.006;
-                rig.target += world;
-                clamp_target(&mut rig.target);
+                rig.target += pan;
+                clamp_target(&mut rig.target, &world);
             }
             rig.last_cursor = Some(cursor);
         }
     } else {
         rig.last_cursor = None;
     }
+
+    // Keep the target on the terrain surface (fallback elevation until
+    // the height grids arrive).
+    rig.target.y = super::terrain::ground_y(&grids, &world, &anchor, rig.target);
 
     // Rotate view: Z / X turn the camera around the target.
     if keyboard.pressed(KeyCode::KeyZ) {
@@ -136,10 +156,10 @@ pub fn camera_control(
     transform.look_at(rig.target, Vec3::Y);
 }
 
-/// Keep the pan target on the map.
-fn clamp_target(target: &mut Vec3) {
+/// Keep the pan target on the map, relative to the anchor.
+fn clamp_target(target: &mut Vec3, world: &bevytiles::config::WorldConfig) {
     let limit = super::world::MAP_EXTENT - 5.0;
-    target.x = target.x.clamp(-limit, limit);
-    target.z = target.z.clamp(-limit, limit);
-    target.y = 0.0;
+    target.x = (target.x - world.origin_offset.x).clamp(-limit, limit) + world.origin_offset.x;
+    target.z = (target.z - world.origin_offset.z).clamp(-limit, limit) + world.origin_offset.z;
+    // `y` is set by the caller via `terrain::ground_y`.
 }

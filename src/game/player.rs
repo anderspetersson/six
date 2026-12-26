@@ -4,6 +4,7 @@
 
 use super::SimClock;
 use super::research::ResearchState;
+use super::terrain::{FALLBACK_GROUND_Y, ground_y};
 use super::world::{MAP_EXTENT, Squad};
 use bevy::prelude::*;
 
@@ -23,14 +24,51 @@ pub fn step_toward(from: Vec3, target: Vec3, step: f32) -> Vec3 {
     from + delta / dist * step
 }
 
-/// Ground point under the cursor, or None if the ray misses the plane.
-fn ground_point(camera: &Camera, global: &GlobalTransform, cursor: Vec2) -> Option<Vec3> {
+/// XZ-only version of `step_toward`: moves in the ground plane and
+/// preserves `from.y` (terrain height is set by `anchor_to_terrain`).
+pub fn step_toward_xz(from: Vec3, target: Vec3, step: f32) -> Vec3 {
+    let dx = target.x - from.x;
+    let dz = target.z - from.z;
+    let dist = (dx * dx + dz * dz).sqrt();
+    if dist <= step || dist == 0.0 {
+        return Vec3::new(target.x, from.y, target.z);
+    }
+    from + Vec3::new(dx, 0.0, dz) / dist * step
+}
+
+/// Ground point under the cursor, or None if the ray misses the terrain.
+/// Two passes: intersect the fallback plane, then re-intersect at the
+/// terrain height at that XZ (height varies with XZ, so one pass would
+/// be off). The returned point is in user space.
+fn ground_point(
+    camera: &Camera,
+    global: &GlobalTransform,
+    cursor: Vec2,
+    grids: &bevytiles::height::HeightGrids,
+    world: &bevytiles::config::WorldConfig,
+    anchor: &bevytiles::config::TerrainAnchor,
+) -> Option<Vec3> {
+    let mut plane_y = FALLBACK_GROUND_Y;
+    for _ in 0..2 {
+        let ray = camera.viewport_to_world(global, cursor).ok()?;
+        let dir: Vec3 = ray.direction.into();
+        if dir.y.abs() < 1e-6 {
+            return None;
+        }
+        let t = (plane_y - ray.origin.y) / dir.y;
+        if t < 0.0 {
+            return None;
+        }
+        let point = ray.origin + dir * t;
+        plane_y = ground_y(grids, world, anchor, point);
+    }
+    // Final pass at the terrain height.
     let ray = camera.viewport_to_world(global, cursor).ok()?;
     let dir: Vec3 = ray.direction.into();
     if dir.y.abs() < 1e-6 {
         return None;
     }
-    let t = -ray.origin.y / dir.y;
+    let t = (plane_y - ray.origin.y) / dir.y;
     if t < 0.0 {
         return None;
     }
@@ -40,12 +78,16 @@ fn ground_point(camera: &Camera, global: &GlobalTransform, cursor: Vec2) -> Opti
 /// Left-click: nearest live squad within 3 units gets selected; otherwise
 /// the selected squad is ordered to the clicked ground point. Esc/right-click
 /// deselects. Runs after transform propagation so the camera ray is current.
+#[allow(clippy::too_many_arguments)] // Bevy system: many system parameters.
 pub fn handle_input(
     mut player: ResMut<PlayerState>,
     mouse: Res<ButtonInput<MouseButton>>,
     keyboard: Res<ButtonInput<KeyCode>>,
     windows: Query<&Window>,
     cameras: Query<(&Camera, &GlobalTransform)>,
+    grids: Res<bevytiles::height::HeightGrids>,
+    world: Res<bevytiles::config::WorldConfig>,
+    anchor: Res<bevytiles::config::TerrainAnchor>,
     mut squads: Query<(Entity, &mut Squad, &Transform)>,
 ) {
     if keyboard.just_pressed(KeyCode::Escape) || mouse.just_pressed(MouseButton::Right) {
@@ -64,13 +106,16 @@ pub fn handle_input(
     let Ok((camera, global)) = cameras.single() else {
         return;
     };
-    let Some(point) = ground_point(camera, global, cursor) else {
+    let Some(point) = ground_point(camera, global, cursor, &grids, &world, &anchor) else {
         return;
     };
+    // Clamp relative to the anchor (user space), keeping the terrain y.
     let point = Vec3::new(
-        point.x.clamp(-MAP_EXTENT + 2.0, MAP_EXTENT - 2.0),
-        0.0,
-        point.z.clamp(-MAP_EXTENT + 2.0, MAP_EXTENT - 2.0),
+        (point.x - world.origin_offset.x).clamp(-MAP_EXTENT + 2.0, MAP_EXTENT - 2.0)
+            + world.origin_offset.x,
+        point.y,
+        (point.z - world.origin_offset.z).clamp(-MAP_EXTENT + 2.0, MAP_EXTENT - 2.0)
+            + world.origin_offset.z,
     );
 
     // Squad click wins over a move order.
@@ -123,7 +168,10 @@ pub fn move_squads(
             continue;
         };
         let pos = transform.translation;
-        let dist = pos.distance(dest);
+        // Movement is XZ-only: Y is set by `anchor_to_terrain`.
+        let dx = dest.x - pos.x;
+        let dz = dest.z - pos.z;
+        let dist = (dx * dx + dz * dz).sqrt();
         if dist <= 0.5 {
             squad.destination = None;
             continue;
@@ -135,7 +183,7 @@ pub fn move_squads(
         if in_range {
             continue;
         }
-        let new_pos = step_toward(pos, dest, speed * dt);
+        let new_pos = step_toward_xz(pos, dest, speed * dt);
         let dir = (new_pos - pos).normalize_or_zero();
         transform.translation = new_pos;
         if dir != Vec3::ZERO {

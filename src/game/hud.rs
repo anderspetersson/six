@@ -25,6 +25,7 @@ pub fn hud(
     hqs: Query<&HQNode>,
     wave: Res<WaveState>,
     mut research: ResMut<ResearchState>,
+    world: Res<bevytiles::config::WorldConfig>,
 ) {
     let Ok(ctx) = contexts.ctx_mut() else {
         return;
@@ -142,7 +143,12 @@ pub fn hud(
                         6.0 + research.squad_speed_bonus()
                     ));
                     if let Some(dest) = squad.destination {
-                        ui.monospace(format!("moving → ({:.0}, {:.0})", dest.x, dest.z));
+                        // Display relative to the anchor (game space), not user-space.
+                        ui.monospace(format!(
+                            "moving → ({:.0}, {:.0})",
+                            dest.x - world.origin_offset.x,
+                            dest.z - world.origin_offset.z
+                        ));
                     } else {
                         ui.monospace("holding position");
                     }

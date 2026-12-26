@@ -200,7 +200,8 @@ pub fn update_comms_overlay(
         {
             commands.spawn((
                 OverlayMarker,
-                Transform::from_xyz(dest.x, 0.2, dest.z)
+                // `dest` already carries the terrain height (see player::handle_input).
+                Transform::from_translation(dest + Vec3::Y * 0.2)
                     .with_rotation(Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2))
                     .with_scale(Vec3::splat(0.8 + 0.2 * pulse)),
                 Mesh3d(meshes.add(Torus::new(1.0, 0.14))),

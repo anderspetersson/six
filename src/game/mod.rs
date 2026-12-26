@@ -10,6 +10,7 @@ pub mod overlay;
 pub mod player;
 pub mod research;
 pub mod sigint;
+pub mod terrain;
 pub mod world;
 
 use bevy::prelude::*;
@@ -28,6 +29,11 @@ impl Plugin for GamePlugin {
             .init_resource::<sigint::SigintState>()
             .init_resource::<enemy::WaveState>()
             .init_resource::<camera::CameraRig>()
+            // Real terrain (issue #9): bevytiles streams height grids
+            // anchored at Warsaw; the WorldConfig is inserted after the
+            // plugin so it overrides the plugin's default anchor.
+            .add_plugins(bevytiles::TerrainPlugin)
+            .insert_resource(terrain::world_config())
             .add_systems(
                 Startup,
                 (
@@ -48,7 +54,17 @@ impl Plugin for GamePlugin {
                     player::move_squads,
                     enemy::manage_waves,
                     enemy::enemy_ai,
+                    // Runs after the XZ movers above so every unit's Y
+                    // tracks the terrain surface.
+                    terrain::anchor_to_terrain,
                     enemy::resolve_combat,
+                ),
+            )
+            // Split into a second call: Bevy's system-tuple limit is 8,
+            // and the movement/anchoring above must run first.
+            .add_systems(
+                Update,
+                (
                     overlay::update_comms_overlay,
                     effects::update_effects,
                     restart_mission,
@@ -153,10 +169,13 @@ fn restart_mission(
     mut log: ResMut<EventLog>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    world: Res<bevytiles::config::WorldConfig>,
     squads: Query<Entity, With<world::Squad>>,
     enemies: Query<Entity, With<enemy::Enemy>>,
     effects: Query<Entity, With<effects::Effect>>,
-    markers: Query<Entity, With<overlay::OverlayMarker>>,
+    // Overlay markers are rebuilt (despawned) every frame by
+    // `overlay::update_comms_overlay`, so they need no cleanup here.
+    // (Bevy caps system parameters at 16 — `world` is the 16th.)
 ) {
     if !keyboard.just_pressed(KeyCode::KeyR) && !requested.0 {
         return;
@@ -179,11 +198,8 @@ fn restart_mission(
     for ent in effects.iter() {
         commands.entity(ent).despawn();
     }
-    for ent in markers.iter() {
-        commands.entity(ent).despawn();
-    }
-    world::spawn_squads_inner(&mut commands, &mut meshes, &mut materials);
-    enemy::spawn_wave(&mut commands, &mut meshes, &mut materials, 1);
+    world::spawn_squads_inner(&mut commands, &mut meshes, &mut materials, &world);
+    enemy::spawn_wave(&mut commands, &mut meshes, &mut materials, &world, 1);
 }
 
 fn check_mission_status(
