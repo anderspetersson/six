@@ -34,6 +34,10 @@ impl Plugin for GamePlugin {
             // plugin so it overrides the plugin's default anchor.
             .add_plugins(bevytiles::TerrainPlugin)
             .insert_resource(terrain::world_config())
+            // Low-camera LOD thresholds (issue #10): the plugin's
+            // defaults never subdivide below the camera's absolute
+            // altitude, so the map would stay at ~6 km tiles.
+            .insert_resource(terrain::streaming_config())
             .add_systems(
                 Startup,
                 (
