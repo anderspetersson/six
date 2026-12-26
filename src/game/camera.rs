@@ -198,10 +198,10 @@ pub fn camera_control(
 /// ±40 m tactical area, which only bounds gameplay positions.
 fn clamp_target(target: &mut Vec3, world: &bevytiles::config::WorldConfig) {
     let (min, max) = super::terrain::map_bounds(world);
-    target.x = (target.x - world.origin_offset.x).clamp(min.x + 5.0, max.x - 5.0)
-        + world.origin_offset.x;
-    target.z = (target.z - world.origin_offset.z).clamp(min.y + 5.0, max.y - 5.0)
-        + world.origin_offset.z;
+    target.x =
+        (target.x - world.origin_offset.x).clamp(min.x + 5.0, max.x - 5.0) + world.origin_offset.x;
+    target.z =
+        (target.z - world.origin_offset.z).clamp(min.y + 5.0, max.y - 5.0) + world.origin_offset.z;
     // `y` is set by the caller via `terrain::ground_y`.
 }
 
@@ -224,7 +224,10 @@ mod tests {
         assert_eq!(zoom_step(48.0, 2.0), 96.0);
         assert_eq!(zoom_step(96.0, 2.0), 192.0);
         // Repeated steps compose: two wheel notches = ZOOM_WHEEL^2.
-        assert_eq!(zoom_step(zoom_step(48.0, ZOOM_WHEEL), ZOOM_WHEEL), 48.0 * ZOOM_WHEEL * ZOOM_WHEEL);
+        assert_eq!(
+            zoom_step(zoom_step(48.0, ZOOM_WHEEL), ZOOM_WHEEL),
+            48.0 * ZOOM_WHEEL * ZOOM_WHEEL
+        );
         // Clamped at both ends, never beyond the zoom range.
         assert_eq!(zoom_step(48.0, 100.0), MAX_DISTANCE);
         assert_eq!(zoom_step(48.0, 0.01), MIN_DISTANCE);
@@ -245,23 +248,43 @@ mod tests {
         let world = crate::game::terrain::world_config();
         let (min, max) = crate::game::terrain::map_bounds(&world);
         // Inside the bounds (including the tactical area) is untouched.
-        let mut target = Vec3::new(world.origin_offset.x - 40.0, 0.0, world.origin_offset.z + 40.0);
+        let mut target = Vec3::new(
+            world.origin_offset.x - 40.0,
+            0.0,
+            world.origin_offset.z + 40.0,
+        );
         clamp_target(&mut target, &world);
         assert_eq!(target.x, world.origin_offset.x - 40.0);
         assert_eq!(target.z, world.origin_offset.z + 40.0);
         // Far beyond the north (Finland) and south (Poland) bounds clamps
         // to the 5 m margin inside them. (min/max are Vec2: .x east,
         // .y north-south.)
-        target = Vec3::new(world.origin_offset.x, 0.0, world.origin_offset.z + min.y - 1000.0);
+        target = Vec3::new(
+            world.origin_offset.x,
+            0.0,
+            world.origin_offset.z + min.y - 1000.0,
+        );
         clamp_target(&mut target, &world);
         assert_eq!(target.z, world.origin_offset.z + min.y + 5.0);
-        target = Vec3::new(world.origin_offset.x, 0.0, world.origin_offset.z + max.y + 1000.0);
+        target = Vec3::new(
+            world.origin_offset.x,
+            0.0,
+            world.origin_offset.z + max.y + 1000.0,
+        );
         clamp_target(&mut target, &world);
         assert_eq!(target.z, world.origin_offset.z + max.y - 5.0);
-        target = Vec3::new(world.origin_offset.x + min.x - 1000.0, 0.0, world.origin_offset.z);
+        target = Vec3::new(
+            world.origin_offset.x + min.x - 1000.0,
+            0.0,
+            world.origin_offset.z,
+        );
         clamp_target(&mut target, &world);
         assert_eq!(target.x, world.origin_offset.x + min.x + 5.0);
-        target = Vec3::new(world.origin_offset.x + max.x + 1000.0, 0.0, world.origin_offset.z);
+        target = Vec3::new(
+            world.origin_offset.x + max.x + 1000.0,
+            0.0,
+            world.origin_offset.z,
+        );
         clamp_target(&mut target, &world);
         assert_eq!(target.x, world.origin_offset.x + max.x - 5.0);
     }

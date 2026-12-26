@@ -98,7 +98,10 @@ fn slippy_xy(lat: f32, lon: f32, zoom: u8) -> (f32, f32) {
 pub fn lat_lon_offset(world: &WorldConfig, lat: f32, lon: f32) -> Vec2 {
     let (anchor_x, anchor_z) = slippy_xy(ANCHOR_LAT as f32, ANCHOR_LON as f32, world.base_zoom);
     let (x, z) = slippy_xy(lat, lon, world.base_zoom);
-    Vec2::new((x - anchor_x) * world.tile_size, (z - anchor_z) * world.tile_size)
+    Vec2::new(
+        (x - anchor_x) * world.tile_size,
+        (z - anchor_z) * world.tile_size,
+    )
 }
 
 /// Pan bounds in game space (metres relative to the anchor):
