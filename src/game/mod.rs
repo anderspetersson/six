@@ -38,6 +38,9 @@ impl Plugin for GamePlugin {
             // defaults never subdivide below the camera's absolute
             // altitude, so the map would stay at ~6 km tiles.
             .insert_resource(terrain::streaming_config())
+            // Terrain tiles (issue #11): shaded-relief topographic
+            // texture instead of the plugin's satellite imagery default.
+            .insert_resource(terrain::network_config())
             .add_systems(
                 Startup,
                 (

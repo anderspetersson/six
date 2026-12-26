@@ -45,6 +45,73 @@ pub fn world_config() -> WorldConfig {
     world
 }
 
+/// Terrain texture source (issue #11): shaded-relief topographic tiles
+/// from Esri's World Topo Map instead of the plugin default's World
+/// Imagery satellite tiles. Heightmaps and normals keep the Terrarium
+/// defaults — those are terrain data, not imagery. The template keeps
+/// the `:zoom:/:y:/:x:` token order the Esri MapServer expects (same
+/// as the imagery default); the service was verified to serve slippy
+/// tiles at zooms 9..17.
+///
+/// `cache_dir` is distinct from the plugin default (`.cache`) on purpose:
+/// bevytiles keys its on-disk cache by kind/zoom/x/y only, with no
+/// provider component, so reusing the default dir would serve stale
+/// World Imagery PNGs cached before the switch on the first load — the
+/// game would start on imagery and only switch to topo tiles once new
+/// (uncached) tiles were fetched by moving. A provider-specific dir
+/// makes every first load fetch the topo source.
+pub fn network_config() -> bevytiles::config::NetworkConfig {
+    bevytiles::config::NetworkConfig {
+        cache_dir: std::path::PathBuf::from("topo-cache"),
+        texture_url: "https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/:zoom:/:y:/:x:"
+            .into(),
+        ..Default::default()
+    }
+}
+
+/// Map extent (issue #11): the northernmost point of Finland to the
+/// southernmost point of Poland, and the west/east extremes of the two
+/// countries. Latitudes/longitudes, converted to game-space metres
+/// relative to the Warsaw anchor with the same web-mercator slippy
+/// formula `WorldConfig::from_lat_lon` uses — so the bounds are real
+/// metres, not a rescaled tactical grid. The tactical gameplay area
+/// (world::MAP_EXTENT, ±40 m around Warsaw) is unchanged; only the
+/// camera pan bounds grow, and the streamed terrain follows the camera.
+pub const NORTH_LAT: f32 = 70.1; // northernmost Finland (North Cape)
+pub const SOUTH_LAT: f32 = 49.0; // southernmost Poland
+pub const WEST_LON: f32 = 14.0; // westernmost Poland
+pub const EAST_LON: f32 = 31.0; // easternmost Finland
+
+/// Slippy tile coordinates for (lat, lon) at `zoom` — the same
+/// web-mercator formula `WorldConfig::from_lat_lon` uses for the anchor.
+fn slippy_xy(lat: f32, lon: f32, zoom: u8) -> (f32, f32) {
+    let n = 2.0f32.powi(zoom as i32);
+    let lat_rad = lat.to_radians();
+    let x = (lon + 180.0) / 360.0 * n;
+    let y = (1.0 - (lat_rad.tan() + 1.0 / lat_rad.cos()).ln() / std::f32::consts::PI) / 2.0 * n;
+    (x, y)
+}
+
+/// Game-space offset (metres, relative to the anchor) of a lat/lon point,
+/// using the anchor's tile size — the same way `from_lat_lon` derives
+/// `origin_offset`. North is `-Z`, east is `+X`.
+pub fn lat_lon_offset(world: &WorldConfig, lat: f32, lon: f32) -> Vec2 {
+    let (anchor_x, anchor_z) = slippy_xy(ANCHOR_LAT as f32, ANCHOR_LON as f32, world.base_zoom);
+    let (x, z) = slippy_xy(lat, lon, world.base_zoom);
+    Vec2::new((x - anchor_x) * world.tile_size, (z - anchor_z) * world.tile_size)
+}
+
+/// Pan bounds in game space (metres relative to the anchor):
+/// `(min, max)` corners covering northernmost Finland to southernmost
+/// Poland. The camera clamp keeps the pan target inside these.
+pub fn map_bounds(world: &WorldConfig) -> (Vec2, Vec2) {
+    let west = lat_lon_offset(world, SOUTH_LAT, WEST_LON).x;
+    let east = lat_lon_offset(world, SOUTH_LAT, EAST_LON).x;
+    let north = lat_lon_offset(world, NORTH_LAT, ANCHOR_LON as f32).y;
+    let south = lat_lon_offset(world, SOUTH_LAT, ANCHOR_LON as f32).y;
+    (Vec2::new(west, north), Vec2::new(east, south))
+}
+
 /// Streaming policy tuned for a low camera over an 80 m map (issue #10).
 ///
 /// The defaults assume a flying camera kilometres above the ground;
@@ -185,6 +252,49 @@ mod tests {
             "desired set exploded: {} tiles",
             tiles.len()
         );
+    }
+
+    #[test]
+    fn lat_lon_offset_anchor_is_zero() {
+        let world = world_config();
+        let offset = lat_lon_offset(&world, ANCHOR_LAT as f32, ANCHOR_LON as f32);
+        assert!(offset.x.abs() < 1e-3 && offset.y.abs() < 1e-3);
+    }
+
+    #[test]
+    fn map_bounds_cover_finland_to_poland() {
+        let world = world_config();
+        let (min, max) = map_bounds(&world);
+        // North (70.1°N) is well over 1,000 km north of Warsaw; south
+        // (49.0°N) is over 300 km south; the lon extremes bracket both
+        // countries, with Warsaw inside. (Vec2: .x east, .y north-south.)
+        assert!(min.y < -1_000_000.0, "north bound {} m", min.y);
+        assert!(max.y > 300_000.0, "south bound {} m", max.y);
+        assert!(min.x < -400_000.0, "west bound {} m", min.x);
+        assert!(max.x > 500_000.0, "east bound {} m", max.x);
+        assert!(min.x < 0.0 && max.x > 0.0 && min.y < 0.0 && max.y > 0.0);
+        // The tactical ±40 m area is well inside the bounds.
+        assert!(min.x < -40.0 && max.x > 40.0 && min.y < -40.0 && max.y > 40.0);
+    }
+
+    #[test]
+    fn network_config_uses_terrain_tiles_not_satellites() {
+        let config = network_config();
+        assert!(
+            config.texture_url.contains("World_Topo_Map"),
+            "texture_url = {}",
+            config.texture_url
+        );
+        assert!(!config.texture_url.contains("World_Imagery"));
+        // Esri MapServer slippy template: :zoom:/:y:/:x: order.
+        assert!(config.texture_url.contains(":zoom:/:y:/:x:"));
+        // Heightmaps and normals stay on the Terrarium terrain defaults.
+        assert!(config.heightmap_url.contains("terrarium"));
+        assert!(config.normals_url.contains("normal"));
+        // Provider-specific cache dir: the default `.cache` keyed by
+        // kind/zoom/x/y only would serve stale World Imagery PNGs on
+        // the first load, so the topo source must get its own dir.
+        assert_eq!(config.cache_dir, std::path::PathBuf::from("topo-cache"));
     }
 
     #[test]
