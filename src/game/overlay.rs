@@ -38,10 +38,11 @@ pub fn link_quality(distance: f32, link_range: f32, jammed: bool) -> LinkQuality
 
 fn color_for(q: &LinkQuality) -> Color {
     match q {
-        LinkQuality::Good => Color::srgb(0.55, 0.85, 0.55),
-        LinkQuality::Degraded => Color::srgb(0.95, 0.75, 0.35),
-        LinkQuality::OutOfRange => Color::srgb(0.45, 0.45, 0.45),
-        LinkQuality::Jammed => Color::srgb(0.55, 0.12, 0.14),
+        // Palette aligned with the modern tactical HUD (theme.rs).
+        LinkQuality::Good => Color::srgb(0.20, 0.83, 0.60),
+        LinkQuality::Degraded => Color::srgb(0.98, 0.75, 0.14),
+        LinkQuality::OutOfRange => Color::srgb(0.39, 0.45, 0.55),
+        LinkQuality::Jammed => Color::srgb(0.75, 0.14, 0.18),
     }
 }
 
@@ -58,8 +59,8 @@ fn spawn_link(
     let dir = (b - a).normalize_or_zero();
     let len = a.distance(b);
     let thickness = (0.10 + 0.03 * pulse)
-        * if color == Color::srgb(0.45, 0.45, 0.45) {
-            0.7
+        * if color == Color::srgb(0.39, 0.45, 0.55) {
+            0.65
         } else {
             1.0
         };
@@ -104,32 +105,34 @@ fn spawn_health_bar(
     let y = pos.y + 1.9;
     commands.spawn((
         OverlayMarker,
-        Transform::from_xyz(pos.x, y, pos.z).with_scale(Vec3::new(2.4, 0.12, 0.35)),
+        Transform::from_xyz(pos.x, y, pos.z).with_scale(Vec3::new(2.5, 0.10, 0.34)),
         Mesh3d(meshes.add(Cuboid::new(1.0, 1.0, 1.0))),
         MeshMaterial3d(materials.add(StandardMaterial {
-            base_color: Color::srgb(0.15, 0.15, 0.15),
-            perceptual_roughness: 0.6,
+            base_color: Color::srgb(0.06, 0.08, 0.12),
+            perceptual_roughness: 0.7,
             ..default()
         })),
     ));
     if frac > 0.0 {
-        let col = if good {
-            Color::srgb(0.45, 0.85, 0.45)
+        let col = if !good || frac < 0.35 {
+            Color::srgb(0.97, 0.44, 0.44)
+        } else if frac < 0.7 {
+            Color::srgb(0.98, 0.75, 0.14)
         } else {
-            Color::srgb(0.95, 0.45, 0.35)
+            Color::srgb(0.20, 0.83, 0.60)
         };
         commands.spawn((
             OverlayMarker,
-            Transform::from_xyz(pos.x - 1.2 + 1.2 * frac, y, pos.z).with_scale(Vec3::new(
+            Transform::from_xyz(pos.x - 1.2 + 1.2 * frac, y + 0.02, pos.z).with_scale(Vec3::new(
                 2.4 * frac,
-                0.12,
-                0.35,
+                0.10,
+                0.24,
             )),
             Mesh3d(meshes.add(Cuboid::new(1.0, 1.0, 1.0))),
             MeshMaterial3d(materials.add(StandardMaterial {
                 base_color: col,
                 emissive: col.into(),
-                perceptual_roughness: 0.4,
+                perceptual_roughness: 0.3,
                 ..default()
             })),
         ));
@@ -181,14 +184,29 @@ pub fn update_comms_overlay(
             true,
         );
         if player.selected == Some(ent) {
+            // Soft cyan backing + crisp pulsing selection ring.
             commands.spawn((
                 OverlayMarker,
                 Transform::from_translation(transform.translation - Vec3::Y * 0.02)
-                    .with_scale(squad.kind.icon_scale() * 1.12),
+                    .with_scale(squad.kind.icon_scale() * 1.14),
                 Mesh3d(meshes.add(Plane3d::default())),
                 MeshMaterial3d(materials.add(StandardMaterial {
-                    base_color: Color::srgba(0.25, 0.90, 1.0, 0.35),
+                    base_color: Color::srgba(0.22, 0.74, 0.97, 0.24),
                     alpha_mode: AlphaMode::Blend,
+                    unlit: true,
+                    ..default()
+                })),
+            ));
+            let ring_radius = squad.kind.icon_scale().x * 0.62 * (1.0 + 0.05 * pulse);
+            commands.spawn((
+                OverlayMarker,
+                Transform::from_translation(transform.translation + Vec3::Y * 0.04)
+                    .with_rotation(Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2))
+                    .with_scale(Vec3::new(ring_radius, ring_radius, 1.0)),
+                Mesh3d(meshes.add(Torus::new(1.0, 0.055))),
+                MeshMaterial3d(materials.add(StandardMaterial {
+                    base_color: Color::srgb(0.22, 0.74, 0.97),
+                    emissive: Color::srgb(0.22, 0.74, 0.97).into(),
                     unlit: true,
                     ..default()
                 })),

@@ -82,6 +82,7 @@ fn ground_point(
 pub fn handle_input(
     mut player: ResMut<PlayerState>,
     research: Res<ResearchState>,
+    egui_wants: Option<Res<bevy_egui::input::EguiWantsInput>>,
     mouse: Res<ButtonInput<MouseButton>>,
     keyboard: Res<ButtonInput<KeyCode>>,
     windows: Query<&Window>,
@@ -95,9 +96,14 @@ pub fn handle_input(
         player.selected = None;
         return;
     }
-    // While the research-tree modal is open, ground clicks must not
-    // order moves behind it (issue #2).
-    if research.modal_open {
+    // While the research-tree modal is open, or while the pointer is
+    // over any HUD panel / control, ground clicks must not select or
+    // order moves behind the UI (issues #2, #15).
+    if research.modal_open
+        || egui_wants
+            .as_ref()
+            .is_some_and(|w| w.wants_pointer_input() || w.is_pointer_over_area())
+    {
         return;
     }
     if !mouse.just_pressed(MouseButton::Left) {

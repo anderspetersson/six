@@ -12,6 +12,7 @@ pub mod player;
 pub mod research;
 pub mod sigint;
 pub mod terrain;
+pub mod theme;
 pub mod world;
 
 use bevy::prelude::*;

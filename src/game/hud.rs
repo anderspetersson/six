@@ -1,16 +1,29 @@
-//! egui HUD (GDD §5): top bar (clock/tick/speed/status, SIGINT and
-//! Research buttons), right-side mission panel (objectives, squads,
-//! map, events), bottom hints, a centered research-tree modal
-//! (issue #2 — buying happens there, not in the right panel), and
-//! a centered outcome banner with a restart button.
+//! Modern tactical C2 HUD (GDD §5, issue #15):
+//! - Top command bar: brand mark, mission clock, tick, wave indicator,
+//!   pause/speed controls, SIGINT & Research buttons with XP badge,
+//!   mission status pill, and restart control.
+//! - Right tactical sidebar: KPI tiles, wave progress rail, EW alert,
+//!   clickable force roster cards with slim HP bars & link indicators,
+//!   network summary strip, and color-coded event log.
+//! - Bottom control bar: compact keycap shortcut badges.
+//! - Centered Research Tree modal over a dimmed scrim with 2×3 card grid
+//!   and connected sequential Services pipeline.
+//! - Floating SIGINT panel with RF spectrum analyzer strip and signal meters.
+//! - Dramatic mission outcome modal card on Victory / Defeat.
 
 use bevy::prelude::*;
-use bevy_egui::{EguiContexts, egui, egui::UiBuilder};
+use bevy_egui::EguiContexts;
+use bevy_egui::egui::{
+    self, Align, Align2, Color32, CornerRadius, FontFamily, Frame, Margin, Rect, RichText, Sense,
+    Stroke, StrokeKind, UiBuilder, Vec2,
+};
 
-use super::enemy::{Enemy, FINAL_WAVE, WaveState};
+use super::enemy::{Enemy, FINAL_WAVE, WAVE_COOLDOWN, WavePhase, WaveState};
+use super::player::PlayerState;
 use super::research::{self, ResearchState};
 use super::sigint::{SigintState, detect_emitters};
-use super::world::{FRONT_LINE_X, HQ_POS, HQNode, Squad};
+use super::theme::{self, *};
+use super::world::{FRONT_LINE_X, HQ_POS, HQNode, Squad, UnitKind};
 use super::{EventLog, MissionState, MissionStatus, RestartRequested, SimClock, TICK_HZ};
 
 #[allow(clippy::too_many_arguments)]
@@ -20,7 +33,7 @@ pub fn hud(
     mission: Res<MissionState>,
     log: Res<EventLog>,
     mut restart: ResMut<RestartRequested>,
-    player: Res<super::player::PlayerState>,
+    mut player: ResMut<PlayerState>,
     mut sigint: ResMut<SigintState>,
     squads: Query<(Entity, &Squad, &Transform)>,
     enemies: Query<(&Enemy, &Transform)>,
@@ -32,217 +45,42 @@ pub fn hud(
     let Ok(ctx) = contexts.ctx_mut() else {
         return;
     };
+    theme::apply_theme(ctx);
+
+    let viewport = ctx.viewport_rect();
     let mut ui = egui::Ui::new(
         ctx.clone(),
         "main".into(),
-        UiBuilder::new().max_rect(ctx.viewport_rect()),
+        UiBuilder::new().max_rect(viewport),
     );
 
-    egui::Panel::top("top_bar").show(&mut ui, |ui| {
-        ui.horizontal(|ui| {
-            let secs = clock.tick as f64 / TICK_HZ;
-            ui.monospace(format!(
-                "mission {:02}:{:02}",
-                (secs / 60.0) as u32,
-                (secs % 60.0) as u32
-            ));
-            ui.monospace(format!("tick {}", clock.tick));
-            ui.monospace(format!("kills {}", mission.kills));
-            ui.separator();
-            if ui
-                .button(if clock.running { "pause" } else { "resume" })
-                .clicked()
-            {
-                clock.running = !clock.running;
-            }
-            for speed in [1.0f32, 2.0, 4.0] {
-                if ui
-                    .selectable_label(clock.speed == speed, format!("{}x", speed as u32))
-                    .clicked()
-                {
-                    clock.speed = speed;
-                    clock.running = true;
-                }
-            }
-            if research.level(research::EW_SENSORS) > 0 {
-                if ui
-                    .button(if sigint.open {
-                        "SIGINT (V): open"
-                    } else {
-                        "SIGINT (V)"
-                    })
-                    .clicked()
-                {
-                    sigint.open = !sigint.open;
-                }
-            } else {
-                ui.label("SIGINT locked — research EW Sensors");
-            }
-            ui.separator();
-            if ui
-                .button(if research.modal_open {
-                    format!("Research (T): open · XP {}", research.xp)
-                } else {
-                    format!("Research (T) · XP {}", research.xp)
-                })
-                .clicked()
-            {
-                research.modal_open = !research.modal_open;
-            }
-            ui.separator();
-            let status_color = match mission.status {
-                MissionStatus::InProgress => egui::Color32::from_rgb(220, 220, 180),
-                MissionStatus::Success => egui::Color32::from_rgb(120, 220, 120),
-                MissionStatus::Failed => egui::Color32::from_rgb(230, 90, 80),
-            };
-            ui.colored_label(status_color, format!("{:?}", mission.status).to_uppercase());
-            if ui.button("Restart (R)").clicked() {
-                restart.0 = true;
-            }
-        });
-    });
+    draw_top_bar(
+        &mut ui,
+        &mut clock,
+        &mission,
+        &wave,
+        &mut sigint,
+        &mut research,
+        &mut restart,
+    );
 
-    egui::Panel::right("mission").show(&mut ui, |ui| {
-        ui.heading("Mission");
-        ui.separator();
-        ui.label("Objective: Survive all waves — keep at least one squad alive. Defend the NATO eastern flank: hold west of the front line; waves enter from the east.");
-        ui.monospace(format!("Wave {} / {}", wave.wave, FINAL_WAVE));
-        if wave.phase == super::enemy::WavePhase::Cooldown && wave.cooldown < f32::MAX {
-            ui.monospace(format!("Next wave in {:.1}s", wave.cooldown));
-        }
-        let ew_alive = enemies.iter().filter(|(e, _)| e.hp > 0 && e.ew).count();
-        if ew_alive > 0 {
-            ui.label(
-                egui::RichText::new(format!(
-                    "EW jammers active: {} (halves squad damage)",
-                    ew_alive
-                ))
-                .color(egui::Color32::from_rgb(230, 90, 80)),
-            );
-        }
-        ui.label(format!(
-            "Squads alive: {}/{}",
-            mission.squads_alive, mission.squads_total
-        ));
-        ui.label(format!("Enemies alive: {}", mission.enemies_alive));
-        ui.separator();
-        ui.heading("Units");
-        let link_range = research.link_range();
-        let sensor_positions: Vec<Vec3> = squads
-            .iter()
-            .filter(|(_, s, _)| s.hp > 0 && s.kind.has_sensors())
-            .map(|(_, _, t)| t.translation)
-            .collect();
-        for (ent, squad, transform) in &squads {
-            let dead = squad.hp <= 0;
-            let selected = player.selected == Some(ent);
-            ui.group(|ui| {
-                ui.strong(format!(
-                    "{} ({}){}",
-                    squad.name,
-                    squad.kind.label(),
-                    if dead {
-                        " [LOST]"
-                    } else if selected {
-                        " ◀ selected"
-                    } else {
-                        ""
-                    }
-                ));
-                let frac = squad.hp as f32 / squad.max_hp.max(1) as f32;
-                ui.add(egui::ProgressBar::new(frac.max(0.0)).text(format!(
-                    "{} / {}",
-                    squad.hp.max(0),
-                    squad.max_hp
-                )));
-                if !dead {
-                    ui.monospace(format!(
-                        "dmg {} · range {:.0} · speed {:.1}{}",
-                        squad.kind.damage(&research),
-                        squad.kind.attack_range(&research),
-                        squad.kind.move_speed(&research),
-                        if squad.kind.has_sensors() {
-                            ""
-                        } else {
-                            " · no sensors"
-                        }
-                    ));
-                    if !squad.kind.has_sensors() {
-                        let linked = sensor_positions
-                            .iter()
-                            .any(|sp| transform.translation.distance(*sp) <= link_range);
-                        ui.monospace(if linked {
-                            "spotter link: OK"
-                        } else {
-                            "spotter link: NONE (cannot fire)"
-                        });
-                    }
-                    if let Some(dest) = squad.destination {
-                        // Display relative to the anchor (game space), not user-space.
-                        ui.monospace(format!(
-                            "moving → ({:.0}, {:.0})",
-                            dest.x - world.origin_offset.x,
-                            dest.z - world.origin_offset.z
-                        ));
-                    } else {
-                        ui.monospace("holding position");
-                    }
-                }
-            });
-            ui.add_space(4.0);
-        }
-        // Research buying lives in the centered research-tree modal
-        // (issue #2), not here — the right panel keeps mission/squad/map
-        // info only. XP is shown on the top-bar Research button.
-        ui.separator();
-        ui.heading("Map — NATO eastern flank");
-        // Named places (Warsaw, Gdansk, ...) come from the streamed
-        // background map itself, so there is no MapFeature list here
-        // anymore (issue #12).
-        ui.monospace(format!(
-            "Front line at x {:.0} · HQ west at ({:.0}, {:.0}) · waves enter from the east",
-            FRONT_LINE_X, HQ_POS.x, HQ_POS.z
-        ));
-        ui.separator();
-        ui.heading(format!("HQ ({})", hqs.iter().count()));
-        for _hq in &hqs {
-            ui.monospace(format!("HQ — link range {:.0}", research.link_range()));
-        }
-        ui.separator();
-        ui.heading("Event log");
-        egui::ScrollArea::vertical()
-            .max_height(120.0)
-            .id_salt("events")
-            .show(ui, |ui| {
-                for entry in &log.entries {
-                    ui.monospace(entry);
-                }
-            });
-    });
+    draw_side_panel(
+        &mut ui,
+        &mission,
+        &wave,
+        &mut player,
+        &squads,
+        &enemies,
+        &hqs,
+        &research,
+        &log,
+        &world,
+    );
 
-    egui::Panel::bottom("hints").show(&mut ui, |ui| {
-        ui.monospace("WASD/arrows pan · scroll/Q-E zoom · Z/X rotate · middle-drag pan · click squad to select, click ground to move · Space pause · R restart · Esc deselect · V SIGINT view · T research tree");
-    });
+    draw_bottom_bar(&mut ui);
 
-    // Research-tree modal (issue #2): centered on the full viewport,
-    // on top of the panels. Buying happens only here; the right panel
-    // keeps mission / squad / map info. Ground clicks are blocked while
-    // it is open (see player::handle_input), so it behaves like a modal.
-    // `constrain_to(viewport_rect)` is what makes the anchor center on
-    // the screen: without it the anchor centers in `content_rect` (the
-    // viewport minus the top/right/bottom panels), which is shifted
-    // left/up by those panels.
-    if research.modal_open {
-        egui::Area::new(egui::Id::new("research_modal"))
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .constrain_to(ctx.viewport_rect())
-            .order(egui::Order::Foreground)
-            .show(&ui, |ui| {
-                ui.set_max_width(760.0);
-                research_modal(ui, &mut research);
-            });
-    }
-
+    // Floating SIGINT panel (issue #1): bottom-left tactical RF analyzer.
+    // Drawn before modals so any open modal backdrop dims it cleanly.
     if sigint.open && research.level(research::EW_SENSORS) > 0 {
         let squad_positions: Vec<Vec3> = squads
             .iter()
@@ -255,102 +93,1039 @@ pub fn hud(
             .map(|(e, t)| (t.translation, e.ew, e.wave))
             .collect();
         let reports = detect_emitters(&squad_positions, &enemy_list, research.sensor_range());
+
         egui::Area::new(egui::Id::new("sigint"))
-            .anchor(egui::Align2::LEFT_BOTTOM, [8.0, 40.0])
+            .anchor(Align2::LEFT_BOTTOM, [12.0, -44.0])
+            .constrain_to(viewport)
+            .order(egui::Order::Middle)
             .show(&ui, |ui| {
-                ui.heading("SIGINT — emitters");
-                ui.monospace(format!(
-                    "{} emitters detected · sensor range {:.0} · V to close",
-                    reports.len(),
-                    research.sensor_range()
-                ));
-                egui::ScrollArea::vertical()
-                    .max_height(160.0)
-                    .id_salt("sigint_emitters")
-                    .show(ui, |ui| {
-                        for r in &reports {
-                            ui.monospace(format!(
-                                "{} W{} · {:.0}° · {:.0}m · {} dBm · {:.0} MHz{}",
-                                if r.is_jammer { "JAMMER" } else { "EMITTER" },
-                                r.wave,
-                                r.bearing_deg,
-                                r.distance,
-                                r.signal_dbm,
-                                r.frequency_mhz,
-                                if r.is_jammer { " ⚠" } else { "" }
-                            ));
-                            let bar = (((r.signal_dbm + 80.0) / 60.0 * 20.0) as usize).clamp(0, 20);
-                            ui.monospace(format!("{} {}", "█".repeat(bar), "·".repeat(20 - bar)));
-                        }
-                        if reports.is_empty() {
-                            ui.monospace("No emitters in sensor range.");
-                        }
-                    });
+                draw_sigint_panel(ui, &reports, research.sensor_range(), &mut sigint);
             });
     }
 
-    match mission.status {
-        MissionStatus::Success => {
-            egui::Area::new(egui::Id::new("outcome"))
-                .anchor(egui::Align2::CENTER_CENTER, [0.0, -40.0])
-                .show(&ui, |ui| {
-                    ui.set_max_width(360.0);
-                    ui.heading(
-                        egui::RichText::new("MISSION SUCCESS")
-                            .color(egui::Color32::from_rgb(140, 230, 140)),
-                    );
-                    ui.label(format!(
-                        "Survived all {} waves — {} kills.",
-                        FINAL_WAVE, mission.kills
-                    ));
-                    if ui.button("Restart (R)").clicked() {
-                        restart.0 = true;
-                    }
+    // Research-tree modal (issue #2): centered over the full viewport
+    // with a dimmed backdrop. Ground clicks are blocked while open.
+    if research.modal_open {
+        let modal_w = (viewport.width() - 48.0).clamp(520.0, 800.0);
+        theme::modal_backdrop(ctx, "research_backdrop", egui::Order::Middle);
+        egui::Area::new(egui::Id::new("research_modal"))
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .constrain_to(viewport)
+            .order(egui::Order::Foreground)
+            .show(&ui, |ui| {
+                theme::modal_frame(ACCENT_CYAN).show(ui, |ui| {
+                    ui.set_width(modal_w);
+                    research_modal(ui, &mut research);
                 });
-        }
-        MissionStatus::Failed => {
-            egui::Area::new(egui::Id::new("outcome"))
-                .anchor(egui::Align2::CENTER_CENTER, [0.0, -40.0])
-                .show(&ui, |ui| {
-                    ui.set_max_width(360.0);
-                    ui.heading(
-                        egui::RichText::new("MISSION FAILED")
-                            .color(egui::Color32::from_rgb(240, 90, 80)),
-                    );
-                    ui.label("All squads lost.");
-                    if ui.button("Restart (R)").clicked() {
-                        restart.0 = true;
-                    }
-                });
-        }
-        _ => {}
+            });
+    }
+
+    // Mission outcome overlay.
+    if mission.status != MissionStatus::InProgress {
+        draw_outcome_modal(ctx, &ui, &mission, &research, &mut restart);
     }
 }
 
-/// The research-tree modal (issue #2): a centered card layout —
-/// Communications as level-pipped cards in two columns, Services as a
-/// sequential chain with a single "buy next" button, and the derived
-/// battalion stats underneath. All buying goes through
-/// `ResearchState::buy_comms` / `buy_service`, so the modal is the
-/// only research UI.
-fn research_modal(ui: &mut egui::Ui, research: &mut ResearchState) {
+fn draw_top_bar(
+    ui: &mut egui::Ui,
+    clock: &mut SimClock,
+    mission: &MissionState,
+    wave: &WaveState,
+    sigint: &mut SigintState,
+    research: &mut ResearchState,
+    restart: &mut RestartRequested,
+) {
+    egui::Panel::top("top_bar")
+        .show_separator_line(false)
+        .frame(theme::top_bar_frame())
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                // Brand cluster.
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let (mark, _) = ui.allocate_exact_size(Vec2::new(5.0, 20.0), Sense::hover());
+                    ui.painter()
+                        .rect_filled(mark, CornerRadius::same(2), ACCENT_CYAN);
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = -2.0;
+                        ui.label(
+                            RichText::new("SIX")
+                                .size(13.5)
+                                .strong()
+                                .color(TEXT_PRIMARY)
+                                .family(FontFamily::Monospace),
+                        );
+                        ui.label(
+                            RichText::new("S6 · C2")
+                                .size(8.5)
+                                .color(TEXT_MUTED)
+                                .family(FontFamily::Monospace),
+                        );
+                    });
+                });
+
+                theme::toolbar_divider(ui, 24.0);
+
+                // Mission clock & tick.
+                let secs = clock.tick as f64 / TICK_HZ;
+                let (dot_rect, _) = ui.allocate_exact_size(Vec2::new(8.0, 8.0), Sense::hover());
+                let dot_color = if clock.running {
+                    ACCENT_GREEN
+                } else {
+                    ACCENT_AMBER
+                };
+                ui.painter()
+                    .circle_filled(dot_rect.center(), 3.5, dot_color);
+                if clock.running {
+                    ui.painter()
+                        .circle_filled(dot_rect.center(), 5.5, with_alpha(dot_color, 55));
+                }
+                ui.label(
+                    RichText::new(format!(
+                        "{:02}:{:02}",
+                        (secs / 60.0) as u32,
+                        (secs % 60.0) as u32
+                    ))
+                    .size(14.0)
+                    .strong()
+                    .color(TEXT_PRIMARY)
+                    .family(FontFamily::Monospace),
+                );
+                ui.label(
+                    RichText::new(format!("T+{}", clock.tick))
+                        .size(10.0)
+                        .color(TEXT_MUTED)
+                        .family(FontFamily::Monospace),
+                );
+
+                theme::toolbar_divider(ui, 24.0);
+
+                // Wave & kills quick readouts.
+                theme::status_pill(
+                    ui,
+                    &format!("WAVE {}/{}", wave.wave, FINAL_WAVE),
+                    ACCENT_AMBER,
+                    with_alpha(ACCENT_AMBER, 24),
+                    with_alpha(ACCENT_AMBER, 85),
+                );
+                theme::status_pill(
+                    ui,
+                    &format!("KILLS {}", mission.kills),
+                    TEXT_PRIMARY,
+                    BG_CARD,
+                    BORDER_SUBTLE,
+                );
+
+                theme::toolbar_divider(ui, 24.0);
+
+                // Simulation playback controls.
+                let play_label = if clock.running { "PAUSE" } else { "RESUME" };
+                let play_accent = if clock.running {
+                    ACCENT_CYAN
+                } else {
+                    ACCENT_AMBER
+                };
+                if theme::action_button(
+                    ui,
+                    play_label,
+                    play_accent,
+                    !clock.running,
+                    Vec2::new(66.0, 24.0),
+                )
+                .clicked()
+                {
+                    clock.running = !clock.running;
+                }
+
+                // Segmented speed selector.
+                Frame::new()
+                    .fill(BG_CARD)
+                    .corner_radius(CornerRadius::same(6))
+                    .inner_margin(Margin::symmetric(2, 2))
+                    .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 2.0;
+                            for speed in [1.0f32, 2.0, 4.0] {
+                                let selected = (clock.speed - speed).abs() < 0.01;
+                                let (fill, fg) = if selected {
+                                    (with_alpha(ACCENT_CYAN, 52), Color32::WHITE)
+                                } else {
+                                    (Color32::TRANSPARENT, TEXT_SECONDARY)
+                                };
+                                let btn = egui::Button::new(
+                                    RichText::new(format!("{}×", speed as u32))
+                                        .size(11.0)
+                                        .strong()
+                                        .color(fg)
+                                        .family(FontFamily::Monospace),
+                                )
+                                .fill(fill)
+                                .stroke(if selected {
+                                    Stroke::new(1.0, with_alpha(ACCENT_CYAN, 170))
+                                } else {
+                                    Stroke::NONE
+                                })
+                                .corner_radius(CornerRadius::same(4))
+                                .min_size(Vec2::new(30.0, 20.0));
+                                if ui.add(btn).clicked() {
+                                    clock.speed = speed;
+                                    clock.running = true;
+                                }
+                            }
+                        });
+                    });
+
+                // Right-aligned action & status cluster.
+                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                    if theme::action_button(
+                        ui,
+                        "RESTART [R]",
+                        TEXT_SECONDARY,
+                        false,
+                        Vec2::new(82.0, 24.0),
+                    )
+                    .on_hover_text("Restart mission (R)")
+                    .clicked()
+                    {
+                        restart.0 = true;
+                    }
+
+                    let (status_text, status_color) = match mission.status {
+                        MissionStatus::InProgress => ("ACTIVE", ACCENT_CYAN),
+                        MissionStatus::Success => ("VICTORY", ACCENT_GREEN),
+                        MissionStatus::Failed => ("DEFEAT", ACCENT_RED),
+                    };
+                    theme::status_pill(
+                        ui,
+                        status_text,
+                        status_color,
+                        with_alpha(status_color, 28),
+                        with_alpha(status_color, 110),
+                    );
+
+                    theme::toolbar_divider(ui, 24.0);
+
+                    // Research button with inline XP badge.
+                    let research_label = format!("RESEARCH [T]  {} XP", research.xp);
+                    if theme::action_button(
+                        ui,
+                        research_label,
+                        ACCENT_AMBER,
+                        research.modal_open,
+                        Vec2::new(134.0, 24.0),
+                    )
+                    .clicked()
+                    {
+                        research.modal_open = !research.modal_open;
+                    }
+
+                    // SIGINT button or compact locked indicator.
+                    if research.level(research::EW_SENSORS) > 0 {
+                        if theme::action_button(
+                            ui,
+                            "SIGINT [V]",
+                            ACCENT_PURPLE,
+                            sigint.open,
+                            Vec2::new(82.0, 24.0),
+                        )
+                        .clicked()
+                        {
+                            sigint.open = !sigint.open;
+                        }
+                    } else {
+                        theme::status_pill(
+                            ui,
+                            "SIGINT LOCKED",
+                            TEXT_MUTED,
+                            rgba(18, 25, 36, 170),
+                            BORDER_SUBTLE,
+                        );
+                    }
+                });
+            });
+        });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_side_panel(
+    ui: &mut egui::Ui,
+    mission: &MissionState,
+    wave: &WaveState,
+    player: &mut PlayerState,
+    squads: &Query<(Entity, &Squad, &Transform)>,
+    enemies: &Query<(&Enemy, &Transform)>,
+    hqs: &Query<&HQNode>,
+    research: &ResearchState,
+    log: &EventLog,
+    world: &bevytiles::config::WorldConfig,
+) {
+    egui::Panel::right("mission")
+        .default_size(304.0)
+        .min_size(276.0)
+        .max_size(340.0)
+        .resizable(false)
+        .show_separator_line(false)
+        .frame(theme::side_panel_frame())
+        .show(ui, |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("side_panel_scroll")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    let panel_w = ui.available_width();
+
+                    // --- SITUATION ---
+                    theme::section_header(
+                        ui,
+                        "SITUATION",
+                        ACCENT_CYAN,
+                        Some(&format!("W{}/{FINAL_WAVE}", wave.wave)),
+                    );
+                    ui.label(
+                        RichText::new("Hold west of the front line. Survive all hostile waves.")
+                            .size(11.5)
+                            .color(TEXT_SECONDARY),
+                    );
+                    ui.add_space(4.0);
+
+                    // 3 compact KPI stat tiles.
+                    let tile_gap = 6.0;
+                    let tile_w = (panel_w - tile_gap * 2.0) / 3.0;
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = tile_gap;
+                        let friendly_col = if mission.squads_alive == 0 {
+                            ACCENT_RED
+                        } else if mission.squads_alive < mission.squads_total {
+                            ACCENT_AMBER
+                        } else {
+                            ACCENT_GREEN
+                        };
+                        theme::stat_tile(
+                            ui,
+                            "FRIENDLY",
+                            &format!("{}/{}", mission.squads_alive, mission.squads_total),
+                            friendly_col,
+                            tile_w,
+                        );
+                        theme::stat_tile(
+                            ui,
+                            "HOSTILE",
+                            &format!("{}", mission.enemies_alive),
+                            if mission.enemies_alive > 0 {
+                                ACCENT_RED
+                            } else {
+                                TEXT_MUTED
+                            },
+                            tile_w,
+                        );
+                        theme::stat_tile(
+                            ui,
+                            "KILLS",
+                            &format!("{}", mission.kills),
+                            ACCENT_CYAN,
+                            tile_w,
+                        );
+                    });
+
+                    ui.add_space(5.0);
+
+                    // Wave progress rail.
+                    draw_wave_rail(ui, wave);
+
+                    // Active EW Jamming alert banner.
+                    let ew_alive = enemies.iter().filter(|(e, _)| e.hp > 0 && e.ew).count();
+                    if ew_alive > 0 {
+                        ui.add_space(4.0);
+                        theme::card_frame(with_alpha(ACCENT_RED, 28), with_alpha(ACCENT_RED, 140))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new("▲").size(11.0).color(ACCENT_RED).strong(),
+                                    );
+                                    ui.label(
+                                        RichText::new(format!("EW JAMMING · {ew_alive} ACTIVE"))
+                                            .size(10.5)
+                                            .strong()
+                                            .color(ACCENT_RED)
+                                            .family(FontFamily::Monospace),
+                                    );
+                                });
+                            });
+                    }
+
+                    ui.add_space(10.0);
+
+                    // --- FORCE ROSTER ---
+                    theme::section_header(
+                        ui,
+                        "FORCE ROSTER",
+                        ACCENT_GREEN,
+                        Some("CLICK TO SELECT"),
+                    );
+                    let link_range = research.link_range();
+                    let sensor_positions: Vec<Vec3> = squads
+                        .iter()
+                        .filter(|(_, s, _)| s.hp > 0 && s.kind.has_sensors())
+                        .map(|(_, _, t)| t.translation)
+                        .collect();
+
+                    // Sort squads stably by ID so cards never jump between frames.
+                    let mut sorted_squads: Vec<(Entity, &Squad, &Transform)> =
+                        squads.iter().collect();
+                    sorted_squads.sort_by_key(|(_, s, _)| s.id);
+
+                    for (ent, squad, transform) in sorted_squads {
+                        let dead = squad.hp <= 0;
+                        let selected = player.selected == Some(ent);
+                        let linked = if squad.kind.has_sensors() {
+                            true
+                        } else {
+                            sensor_positions
+                                .iter()
+                                .any(|sp| transform.translation.distance(*sp) <= link_range)
+                        };
+                        if draw_unit_card(ui, squad, selected, dead, linked, research, world)
+                            && !dead
+                        {
+                            player.selected = Some(ent);
+                        }
+                        ui.add_space(4.0);
+                    }
+
+                    ui.add_space(6.0);
+
+                    // --- NETWORK ---
+                    theme::section_header(
+                        ui,
+                        "NETWORK",
+                        ACCENT_CYAN,
+                        Some(&format!("{} HQ", hqs.iter().count())),
+                    );
+                    let jam_pct = if research.jam_immune() {
+                        "100%"
+                    } else if research.jam_resistant() {
+                        "50%"
+                    } else {
+                        "0%"
+                    };
+                    let sensor_str = if research.sensor_range() > 0.0 {
+                        format!("{:.0}m", research.sensor_range())
+                    } else {
+                        "OFF".to_owned()
+                    };
+                    theme::card_frame(BG_CARD, BORDER_SUBTLE).show(ui, |ui| {
+                        egui::Grid::new("net_stats")
+                            .num_columns(2)
+                            .spacing([14.0, 3.0])
+                            .show(ui, |ui| {
+                                net_kv(ui, "LINK RNG", &format!("{:.0}m", link_range), ACCENT_CYAN);
+                                net_kv(
+                                    ui,
+                                    "SENSOR",
+                                    &sensor_str,
+                                    if research.sensor_range() > 0.0 {
+                                        ACCENT_PURPLE
+                                    } else {
+                                        TEXT_MUTED
+                                    },
+                                );
+                                ui.end_row();
+                                net_kv(ui, "JAM RES", jam_pct, ACCENT_GREEN);
+                                net_kv(
+                                    ui,
+                                    "FRONT X",
+                                    &format!(
+                                        "{:.0} ({:.0},{:.0})",
+                                        FRONT_LINE_X, HQ_POS.x, HQ_POS.z
+                                    ),
+                                    ACCENT_AMBER,
+                                );
+                                ui.end_row();
+                            });
+                    });
+
+                    ui.add_space(10.0);
+
+                    // --- EVENT LOG ---
+                    theme::section_header(
+                        ui,
+                        "EVENT LOG",
+                        ACCENT_AMBER,
+                        Some(&format!("{}", log.entries.len())),
+                    );
+                    Frame::new()
+                        .fill(rgba(8, 12, 18, 225))
+                        .corner_radius(CornerRadius::same(7))
+                        .inner_margin(Margin::symmetric(8, 6))
+                        .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                        .show(ui, |ui| {
+                            egui::ScrollArea::vertical()
+                                .max_height(130.0)
+                                .stick_to_bottom(true)
+                                .id_salt("events")
+                                .show(ui, |ui| {
+                                    if log.entries.is_empty() {
+                                        ui.label(
+                                            RichText::new("No events yet — awaiting contact.")
+                                                .size(10.5)
+                                                .color(TEXT_MUTED)
+                                                .family(FontFamily::Monospace),
+                                        );
+                                    }
+                                    for entry in &log.entries {
+                                        let col = event_color(entry);
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 5.0;
+                                            let (bar, _) = ui.allocate_exact_size(
+                                                Vec2::new(2.0, 12.0),
+                                                Sense::hover(),
+                                            );
+                                            ui.painter().rect_filled(
+                                                bar,
+                                                CornerRadius::same(1),
+                                                col,
+                                            );
+                                            ui.label(
+                                                RichText::new(entry)
+                                                    .size(10.2)
+                                                    .color(col)
+                                                    .family(FontFamily::Monospace),
+                                            );
+                                        });
+                                    }
+                                });
+                        });
+                });
+        });
+}
+
+fn net_kv(ui: &mut egui::Ui, label: &str, value: &str, val_color: Color32) {
     ui.horizontal(|ui| {
-        ui.heading("Research Tree");
-        ui.add_space(12.0);
-        ui.strong(format!(
-            "XP: {} · earned {}",
-            research.xp, research.total_xp
-        ));
-        if ui.button("Close (Esc)").clicked() {
-            research.modal_open = false;
+        ui.spacing_mut().item_spacing.x = 5.0;
+        ui.label(
+            RichText::new(label)
+                .size(9.5)
+                .color(TEXT_MUTED)
+                .family(FontFamily::Monospace),
+        );
+        ui.label(
+            RichText::new(value)
+                .size(10.5)
+                .strong()
+                .color(val_color)
+                .family(FontFamily::Monospace),
+        );
+    });
+}
+
+fn event_color(entry: &str) -> Color32 {
+    if entry.contains("lost") || entry.contains("failed") || entry.contains('✖') {
+        ACCENT_RED
+    } else if entry.contains("destroyed") || entry.contains("cleared") || entry.contains("success")
+    {
+        ACCENT_GREEN
+    } else if entry.contains("Wave") || entry.contains('⚠') {
+        ACCENT_AMBER
+    } else {
+        TEXT_SECONDARY
+    }
+}
+
+fn draw_wave_rail(ui: &mut egui::Ui, wave: &WaveState) {
+    theme::card_frame(BG_CARD, BORDER_SUBTLE).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("WAVES")
+                    .size(9.5)
+                    .strong()
+                    .color(TEXT_MUTED)
+                    .family(FontFamily::Monospace),
+            );
+            ui.add_space(4.0);
+            for w in 1..=FINAL_WAVE {
+                let (fg, bg, border) = if w < wave.wave {
+                    (
+                        ACCENT_GREEN,
+                        with_alpha(ACCENT_GREEN, 30),
+                        with_alpha(ACCENT_GREEN, 120),
+                    )
+                } else if w == wave.wave {
+                    (
+                        ACCENT_AMBER,
+                        with_alpha(ACCENT_AMBER, 34),
+                        with_alpha(ACCENT_AMBER, 160),
+                    )
+                } else {
+                    (TEXT_MUTED, BG_TRACK, BORDER_SUBTLE)
+                };
+                theme::status_pill(ui, &format!("W{w}"), fg, bg, border);
+            }
+            if wave.phase == WavePhase::Cooldown && wave.cooldown < f32::MAX {
+                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(
+                        RichText::new(format!("NEXT {:.1}s", wave.cooldown.max(0.0)))
+                            .size(10.0)
+                            .strong()
+                            .color(ACCENT_AMBER)
+                            .family(FontFamily::Monospace),
+                    );
+                });
+            }
+        });
+        if wave.phase == WavePhase::Cooldown && wave.cooldown < f32::MAX {
+            ui.add_space(4.0);
+            let frac = (1.0 - (wave.cooldown / WAVE_COOLDOWN)).clamp(0.0, 1.0);
+            let (rect, _) =
+                ui.allocate_exact_size(Vec2::new(ui.available_width(), 4.0), Sense::hover());
+            ui.painter()
+                .rect_filled(rect, CornerRadius::same(2), BG_TRACK);
+            ui.painter().rect_filled(
+                Rect::from_min_size(rect.min, Vec2::new(rect.width() * frac, rect.height())),
+                CornerRadius::same(2),
+                ACCENT_AMBER,
+            );
         }
     });
-    ui.separator();
-    ui.label(
-        "Research is global: buying a node upgrades the whole battalion at once. T toggles this modal; Esc closes it.",
+}
+
+fn draw_unit_card(
+    ui: &mut egui::Ui,
+    squad: &Squad,
+    selected: bool,
+    dead: bool,
+    linked: bool,
+    research: &ResearchState,
+    world: &bevytiles::config::WorldConfig,
+) -> bool {
+    let (role_short, role_color) = match squad.kind {
+        UnitKind::Infantry => ("INF", ACCENT_CYAN),
+        UnitKind::Mortar => ("MRT", ACCENT_AMBER),
+        UnitKind::Artillery => ("ART", ACCENT_ORANGE),
+    };
+
+    let fill = if dead {
+        rgba(16, 20, 28, 175)
+    } else if selected {
+        BG_CARD_SELECTED
+    } else {
+        BG_CARD
+    };
+    let border = if selected && !dead {
+        with_alpha(ACCENT_CYAN, 200)
+    } else if !dead && !linked {
+        with_alpha(ACCENT_AMBER, 130)
+    } else {
+        BORDER_SUBTLE
+    };
+
+    let inner = theme::card_frame(fill, border).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        // Header row: role badge + name + status badge.
+        ui.horizontal(|ui| {
+            let role_col = if dead { TEXT_MUTED } else { role_color };
+            theme::status_pill(
+                ui,
+                role_short,
+                role_col,
+                with_alpha(role_col, 28),
+                with_alpha(role_col, 100),
+            );
+            ui.label(
+                RichText::new(squad.name)
+                    .size(12.0)
+                    .strong()
+                    .color(if dead { TEXT_MUTED } else { TEXT_PRIMARY }),
+            );
+            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                if dead {
+                    theme::status_pill(
+                        ui,
+                        "LOST",
+                        ACCENT_RED,
+                        with_alpha(ACCENT_RED, 28),
+                        with_alpha(ACCENT_RED, 110),
+                    );
+                } else if selected {
+                    theme::status_pill(
+                        ui,
+                        "SEL",
+                        ACCENT_CYAN,
+                        with_alpha(ACCENT_CYAN, 36),
+                        with_alpha(ACCENT_CYAN, 160),
+                    );
+                } else if !squad.kind.has_sensors() {
+                    if linked {
+                        theme::status_pill(
+                            ui,
+                            "LINK OK",
+                            ACCENT_GREEN,
+                            with_alpha(ACCENT_GREEN, 24),
+                            with_alpha(ACCENT_GREEN, 90),
+                        );
+                    } else {
+                        theme::status_pill(
+                            ui,
+                            "NO LINK",
+                            ACCENT_AMBER,
+                            with_alpha(ACCENT_AMBER, 30),
+                            with_alpha(ACCENT_AMBER, 130),
+                        );
+                    }
+                }
+            });
+        });
+
+        ui.add_space(4.0);
+        theme::hp_bar(ui, squad.hp, squad.max_hp, 12.0);
+
+        if !dead {
+            ui.add_space(3.0);
+            ui.label(
+                RichText::new(format!(
+                    "DMG {}  ·  RNG {:.0}  ·  SPD {:.1}",
+                    squad.kind.damage(research),
+                    squad.kind.attack_range(research),
+                    squad.kind.move_speed(research),
+                ))
+                .size(9.8)
+                .color(TEXT_SECONDARY)
+                .family(FontFamily::Monospace),
+            );
+            let (status_text, status_color) = if let Some(dest) = squad.destination {
+                (
+                    format!(
+                        "→ MOVE ({:.0}, {:.0})",
+                        dest.x - world.origin_offset.x,
+                        dest.z - world.origin_offset.z
+                    ),
+                    ACCENT_CYAN,
+                )
+            } else if !squad.kind.has_sensors() && !linked {
+                ("NO SPOTTER — CANNOT FIRE".to_owned(), ACCENT_AMBER)
+            } else {
+                ("HOLDING POSITION".to_owned(), TEXT_MUTED)
+            };
+            ui.label(
+                RichText::new(status_text)
+                    .size(9.2)
+                    .color(status_color)
+                    .family(FontFamily::Monospace),
+            );
+        }
+    });
+
+    if dead {
+        return false;
+    }
+    let resp = ui
+        .interact(
+            inner.response.rect,
+            egui::Id::new(("unit_card", squad.id)),
+            Sense::click(),
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    if resp.hovered() && !selected {
+        ui.painter().rect_stroke(
+            inner.response.rect,
+            CornerRadius::same(8),
+            Stroke::new(1.0, with_alpha(ACCENT_CYAN, 110)),
+            StrokeKind::Inside,
+        );
+    }
+    resp.clicked()
+}
+
+fn draw_bottom_bar(ui: &mut egui::Ui) {
+    egui::Panel::bottom("hints")
+        .show_separator_line(false)
+        .frame(theme::bottom_bar_frame())
+        .show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 12.0;
+                theme::keycap(ui, "WASD", "Pan");
+                theme::keycap(ui, "SCROLL / Q·E", "Zoom");
+                theme::keycap(ui, "Z·X", "Rotate");
+                theme::keycap(ui, "CLICK", "Select / Move");
+                theme::keycap(ui, "SPACE", "Pause");
+                theme::keycap(ui, "V", "SIGINT");
+                theme::keycap(ui, "T", "Research");
+                theme::keycap(ui, "R", "Restart");
+                theme::keycap(ui, "ESC", "Close / Deselect");
+            });
+        });
+}
+
+fn draw_sigint_panel(
+    ui: &mut egui::Ui,
+    reports: &[super::sigint::EmitterReport],
+    sensor_range: f32,
+    sigint: &mut SigintState,
+) {
+    theme::floating_panel_frame(ACCENT_PURPLE).show(ui, |ui| {
+        ui.set_width(320.0);
+        ui.horizontal(|ui| {
+            let (dot, _) = ui.allocate_exact_size(Vec2::new(8.0, 8.0), Sense::hover());
+            ui.painter().circle_filled(dot.center(), 3.5, ACCENT_PURPLE);
+            ui.label(
+                RichText::new("SIGINT · EMITTERS")
+                    .size(12.0)
+                    .strong()
+                    .color(TEXT_PRIMARY)
+                    .family(FontFamily::Monospace),
+            );
+            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                if theme::action_button(ui, "✕", TEXT_SECONDARY, false, Vec2::new(22.0, 20.0))
+                    .clicked()
+                {
+                    sigint.open = false;
+                }
+                theme::status_pill(
+                    ui,
+                    &format!("{} LIVE", reports.len()),
+                    ACCENT_PURPLE,
+                    with_alpha(ACCENT_PURPLE, 28),
+                    with_alpha(ACCENT_PURPLE, 110),
+                );
+            });
+        });
+        ui.label(
+            RichText::new(format!(
+                "Sensor range {sensor_range:.0}m · Spectrum 850–1500 MHz"
+            ))
+            .size(10.0)
+            .color(TEXT_MUTED)
+            .family(FontFamily::Monospace),
+        );
+
+        ui.add_space(5.0);
+        theme::spectrum_strip(ui, reports);
+        ui.add_space(6.0);
+
+        egui::ScrollArea::vertical()
+            .max_height(170.0)
+            .id_salt("sigint_emitters")
+            .show(ui, |ui| {
+                if reports.is_empty() {
+                    theme::card_frame(BG_CARD, BORDER_SUBTLE).show(ui, |ui| {
+                        ui.label(
+                            RichText::new("No emitters detected in sensor range.")
+                                .size(11.0)
+                                .color(TEXT_MUTED),
+                        );
+                    });
+                }
+                for r in reports {
+                    let accent = if r.is_jammer {
+                        ACCENT_MAGENTA
+                    } else {
+                        ACCENT_PURPLE
+                    };
+                    theme::card_frame(BG_CARD, with_alpha(accent, 75)).show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            theme::status_pill(
+                                ui,
+                                if r.is_jammer { "JAMMER" } else { "EMITTER" },
+                                accent,
+                                with_alpha(accent, 28),
+                                with_alpha(accent, 115),
+                            );
+                            ui.label(
+                                RichText::new(format!("W{}", r.wave))
+                                    .size(9.5)
+                                    .color(TEXT_MUTED)
+                                    .family(FontFamily::Monospace),
+                            );
+                            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                ui.label(
+                                    RichText::new(format!("{:.0} dBm", r.signal_dbm))
+                                        .size(10.0)
+                                        .strong()
+                                        .color(accent)
+                                        .family(FontFamily::Monospace),
+                                );
+                            });
+                        });
+                        ui.add_space(3.0);
+                        ui.label(
+                            RichText::new(format!(
+                                "BRG {:03.0}°  ·  RNG {:.0}m  ·  {:.0} MHz",
+                                r.bearing_deg, r.distance, r.frequency_mhz
+                            ))
+                            .size(10.0)
+                            .color(TEXT_SECONDARY)
+                            .family(FontFamily::Monospace),
+                        );
+                        ui.add_space(3.0);
+                        theme::signal_meter(ui, r.signal_dbm, r.is_jammer);
+                    });
+                    ui.add_space(4.0);
+                }
+            });
+    });
+}
+
+fn draw_outcome_modal(
+    ctx: &egui::Context,
+    ui: &egui::Ui,
+    mission: &MissionState,
+    research: &ResearchState,
+    restart: &mut RestartRequested,
+) {
+    let (title, subtitle, accent) = match mission.status {
+        MissionStatus::Success => (
+            "MISSION ACCOMPLISHED",
+            format!("All {FINAL_WAVE} hostile waves repelled. Flank secured."),
+            ACCENT_GREEN,
+        ),
+        MissionStatus::Failed => (
+            "MISSION FAILED",
+            "All friendly squads were lost in action.".to_owned(),
+            ACCENT_RED,
+        ),
+        MissionStatus::InProgress => return,
+    };
+
+    theme::modal_backdrop(ctx, "outcome_backdrop", egui::Order::Middle);
+    egui::Area::new(egui::Id::new("outcome"))
+        .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+        .constrain_to(ctx.viewport_rect())
+        .order(egui::Order::Foreground)
+        .show(ui, |ui| {
+            theme::modal_frame(accent).show(ui, |ui| {
+                ui.set_width(380.0);
+                // Top accent bar.
+                let (bar, _) =
+                    ui.allocate_exact_size(Vec2::new(ui.available_width(), 3.0), Sense::hover());
+                ui.painter().rect_filled(bar, CornerRadius::same(2), accent);
+                ui.add_space(10.0);
+
+                ui.vertical_centered(|ui| {
+                    ui.label(
+                        RichText::new(title)
+                            .size(20.0)
+                            .strong()
+                            .color(accent)
+                            .family(FontFamily::Monospace),
+                    );
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(subtitle).size(12.5).color(TEXT_SECONDARY));
+                });
+
+                ui.add_space(14.0);
+
+                let tile_gap = 8.0;
+                let tile_w = (ui.available_width() - tile_gap * 2.0) / 3.0;
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = tile_gap;
+                    theme::stat_tile(ui, "KILLS", &format!("{}", mission.kills), accent, tile_w);
+                    theme::stat_tile(
+                        ui,
+                        "SURVIVORS",
+                        &format!("{}/{}", mission.squads_alive, mission.squads_total),
+                        ACCENT_CYAN,
+                        tile_w,
+                    );
+                    theme::stat_tile(
+                        ui,
+                        "TOTAL XP",
+                        &format!("{}", research.total_xp),
+                        ACCENT_AMBER,
+                        tile_w,
+                    );
+                });
+
+                ui.add_space(16.0);
+
+                ui.vertical_centered(|ui| {
+                    if theme::action_button(
+                        ui,
+                        "PLAY AGAIN [R]",
+                        accent,
+                        true,
+                        Vec2::new(190.0, 34.0),
+                    )
+                    .clicked()
+                    {
+                        restart.0 = true;
+                    }
+                });
+            });
+        });
+}
+
+fn branch_accent(branch: usize) -> Color32 {
+    match branch {
+        research::VHF => ACCENT_CYAN,
+        research::UHF => ACCENT_GREEN,
+        research::HF => ACCENT_AMBER,
+        research::SATCOM => ACCENT_ORANGE,
+        research::LTE => Color32::from_rgb(96, 165, 250),
+        research::EW_SENSORS => ACCENT_PURPLE,
+        _ => ACCENT_CYAN,
+    }
+}
+
+/// The research-tree modal (issue #2): dimmed scrim, 2×3 Communications
+/// cards with segmented level bars, connected Services pipeline, and
+/// live battalion stat chips.
+fn research_modal(ui: &mut egui::Ui, research: &mut ResearchState) {
+    // Header.
+    ui.horizontal(|ui| {
+        let (bar, _) = ui.allocate_exact_size(Vec2::new(4.0, 26.0), Sense::hover());
+        ui.painter()
+            .rect_filled(bar, CornerRadius::same(2), ACCENT_AMBER);
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.label(
+                RichText::new("RESEARCH TREE")
+                    .size(16.0)
+                    .strong()
+                    .color(TEXT_PRIMARY)
+                    .family(FontFamily::Monospace),
+            );
+            ui.label(
+                RichText::new("Upgrades apply globally to the entire battalion")
+                    .size(11.0)
+                    .color(TEXT_MUTED),
+            );
+        });
+        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+            if theme::action_button(
+                ui,
+                "CLOSE [ESC]",
+                TEXT_SECONDARY,
+                false,
+                Vec2::new(92.0, 26.0),
+            )
+            .clicked()
+            {
+                research.modal_open = false;
+            }
+            theme::status_pill(
+                ui,
+                &format!("TOTAL {} XP", research.total_xp),
+                TEXT_SECONDARY,
+                BG_CARD,
+                BORDER_SUBTLE,
+            );
+            theme::status_pill(
+                ui,
+                &format!("{} XP AVAILABLE", research.xp),
+                ACCENT_AMBER,
+                with_alpha(ACCENT_AMBER, 30),
+                with_alpha(ACCENT_AMBER, 130),
+            );
+        });
+    });
+
+    ui.add_space(12.0);
+    theme::section_header(
+        ui,
+        "COMMUNICATIONS",
+        ACCENT_CYAN,
+        Some("6 BRANCHES · LV 1–3"),
     );
 
-    ui.heading("Communications");
     ui.columns_const(|[left, right]| {
         for i in 0..3 {
             comms_card(left, research, i);
@@ -360,134 +1135,265 @@ fn research_modal(ui: &mut egui::Ui, research: &mut ResearchState) {
         }
     });
 
-    ui.separator();
-    ui.heading("Services — sequential");
+    ui.add_space(10.0);
+    theme::section_header(
+        ui,
+        "SERVICES PIPELINE",
+        ACCENT_GREEN,
+        Some("SEQUENTIAL · LV 1–5"),
+    );
+
+    // Connected 5-step horizontal pipeline.
+    let gap = 6.0;
+    let node_w = (ui.available_width() - gap * 4.0) / 5.0;
     ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = gap;
         for (idx, name) in research::SERVICES.iter().enumerate() {
             let level = idx as u8 + 1;
             let owned = research.services >= level;
             let is_next = research.services + 1 == level;
-            ui.group(|ui| {
-                let (text, color) = if owned {
-                    (
-                        format!("✓ {level}. {name}"),
-                        egui::Color32::from_rgb(120, 220, 120),
-                    )
-                } else if is_next {
-                    (
-                        format!("{level}. {name} — next"),
-                        egui::Color32::from_rgb(220, 220, 180),
-                    )
-                } else {
-                    (
-                        format!("{level}. {name}"),
-                        egui::Color32::from_rgb(150, 150, 150),
-                    )
-                };
-                ui.colored_label(color, text);
-                ui.monospace(match (owned, is_next) {
-                    (true, _) => format!("Owned — {}", research::service_effect(level)),
-                    (false, true) => format!("Next — {}", research::service_effect(level)),
-                    _ => research::service_effect(level).to_owned(),
-                });
-            });
+            let (accent, fill, status_label) = if owned {
+                (ACCENT_GREEN, with_alpha(ACCENT_GREEN, 24), "OWNED")
+            } else if is_next {
+                (ACCENT_AMBER, with_alpha(ACCENT_AMBER, 20), "NEXT")
+            } else {
+                (TEXT_MUTED, BG_CARD, "LOCKED")
+            };
+            theme::card_frame(fill, with_alpha(accent, if is_next { 160 } else { 85 })).show(
+                ui,
+                |ui| {
+                    ui.set_width((node_w - 22.0).max(80.0));
+                    ui.set_min_height(64.0);
+                    ui.horizontal(|ui| {
+                        theme::status_pill(
+                            ui,
+                            &format!("LV{level}"),
+                            accent,
+                            with_alpha(accent, 28),
+                            with_alpha(accent, 110),
+                        );
+                        ui.label(
+                            RichText::new(status_label)
+                                .size(9.0)
+                                .strong()
+                                .color(accent)
+                                .family(FontFamily::Monospace),
+                        );
+                    });
+                    ui.add_space(2.0);
+                    ui.label(
+                        RichText::new(*name)
+                            .size(11.5)
+                            .strong()
+                            .color(if owned || is_next {
+                                TEXT_PRIMARY
+                            } else {
+                                TEXT_MUTED
+                            }),
+                    );
+                    ui.label(
+                        RichText::new(research::service_effect(level))
+                            .size(9.5)
+                            .color(TEXT_SECONDARY),
+                    );
+                },
+            );
         }
     });
-    let next = research.services + 1;
-    if next <= 5 {
-        let cost = research::service_cost(next);
-        let affordable = research.xp >= cost;
-        ui.add_enabled_ui(affordable, |ui| {
-            if ui
-                .button(format!(
-                    "Buy Service Lv{}: {} — {} XP · {}",
-                    next,
-                    research::SERVICES[(next - 1) as usize],
-                    cost,
-                    research::service_effect(next)
-                ))
-                .clicked()
-            {
-                research.buy_service();
-            }
-        });
-        if !affordable {
-            ui.monospace(format!("Need {} XP (have {})", cost, research.xp));
-        }
-    } else {
-        ui.label("Services: max level");
-    }
 
-    ui.separator();
-    ui.heading("Current battalion stats");
+    ui.add_space(8.0);
+    let next = research.services + 1;
+    ui.horizontal(|ui| {
+        if next <= 5 {
+            let cost = research::service_cost(next);
+            let affordable = research.xp >= cost;
+            ui.add_enabled_ui(affordable, |ui| {
+                let label = format!(
+                    "UNLOCK LV{next}: {}  ·  {cost} XP",
+                    research::SERVICES[(next - 1) as usize]
+                );
+                if theme::action_button(ui, label, ACCENT_AMBER, affordable, Vec2::new(260.0, 28.0))
+                    .clicked()
+                {
+                    research.buy_service();
+                }
+            });
+            if !affordable {
+                ui.label(
+                    RichText::new(format!("Need {} more XP", cost - research.xp))
+                        .size(10.5)
+                        .color(TEXT_MUTED)
+                        .family(FontFamily::Monospace),
+                );
+            }
+        } else {
+            theme::status_pill(
+                ui,
+                "ALL SERVICES UNLOCKED",
+                ACCENT_GREEN,
+                with_alpha(ACCENT_GREEN, 28),
+                with_alpha(ACCENT_GREEN, 120),
+            );
+        }
+    });
+
+    ui.add_space(12.0);
+    theme::section_header(ui, "BATTALION TELEMETRY", ACCENT_CYAN, None);
     let jam_pct = if research.jam_immune() {
-        100
+        "100%"
     } else if research.jam_resistant() {
-        50
+        "50%"
     } else {
-        0
+        "0%"
     };
-    ui.monospace(format!(
-        "link range {:.0} · jam resist {}% · fire cooldown {:.1}s · sensor range {:.0} · EW Sensors Lv{}",
-        research.link_range(),
-        jam_pct,
-        research.attack_cooldown(),
-        research.sensor_range(),
-        research.level(research::EW_SENSORS)
-    ));
-    ui.monospace(format!(
-        "attack range {:.0} · damage {} · speed {:.1}",
-        research.squad_attack_range(),
-        research.squad_damage(),
-        6.0 + research.squad_speed_bonus()
-    ));
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        stat_chip(
+            ui,
+            "LINK",
+            &format!("{:.0}m", research.link_range()),
+            ACCENT_CYAN,
+        );
+        stat_chip(
+            ui,
+            "SENSOR",
+            &format!("{:.0}m", research.sensor_range()),
+            ACCENT_PURPLE,
+        );
+        stat_chip(
+            ui,
+            "ATK RNG",
+            &format!("{:.1}m", research.squad_attack_range()),
+            ACCENT_ORANGE,
+        );
+        stat_chip(
+            ui,
+            "DMG",
+            &format!("{}", research.squad_damage()),
+            ACCENT_AMBER,
+        );
+        stat_chip(
+            ui,
+            "ROF",
+            &format!("{:.1}s", research.attack_cooldown()),
+            TEXT_PRIMARY,
+        );
+        stat_chip(
+            ui,
+            "SPEED",
+            &format!("{:.1}", 6.0 + research.squad_speed_bonus()),
+            ACCENT_GREEN,
+        );
+        stat_chip(ui, "JAM RES", jam_pct, ACCENT_GREEN);
+    });
 }
 
-/// One Communications card: name, level pips, current/next effect, and a
-/// single upgrade button (disabled when unaffordable or maxed).
+fn stat_chip(ui: &mut egui::Ui, key: &str, value: &str, color: Color32) {
+    Frame::new()
+        .fill(BG_CARD)
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(Margin::symmetric(8, 5))
+        .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                ui.label(
+                    RichText::new(key)
+                        .size(9.5)
+                        .color(TEXT_MUTED)
+                        .family(FontFamily::Monospace),
+                );
+                ui.label(
+                    RichText::new(value)
+                        .size(11.5)
+                        .strong()
+                        .color(color)
+                        .family(FontFamily::Monospace),
+                );
+            });
+        });
+}
+
+/// One Communications card: accent border, name, painted level pips,
+/// effect text, and modern upgrade action button.
 fn comms_card(ui: &mut egui::Ui, research: &mut ResearchState, branch: usize) {
     let name = research::COMMS_BRANCHES[branch];
     let lvl = research.level(branch);
     let maxed = lvl >= research::COMMS_MAX_LEVEL;
     let next = lvl + 1;
-    ui.group(|ui| {
+    let accent = branch_accent(branch);
+    let cost = if maxed { 0 } else { research::comms_cost(next) };
+    let affordable = !maxed && research.xp >= cost;
+
+    let border = if maxed {
+        with_alpha(ACCENT_GREEN, 120)
+    } else if affordable {
+        with_alpha(accent, 140)
+    } else {
+        BORDER_SUBTLE
+    };
+
+    theme::card_frame(BG_CARD, border).show(ui, |ui| {
+        ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
-            ui.strong(name);
-            ui.add_space(8.0);
-            ui.monospace(format!(
-                "{} {}",
-                "●".repeat(lvl as usize),
-                "○".repeat((research::COMMS_MAX_LEVEL - lvl) as usize)
-            ));
+            let (stripe, _) = ui.allocate_exact_size(Vec2::new(3.0, 14.0), Sense::hover());
+            ui.painter()
+                .rect_filled(stripe, CornerRadius::same(2), accent);
+            ui.label(RichText::new(name).size(13.0).strong().color(TEXT_PRIMARY));
+            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                ui.label(
+                    RichText::new(format!("LV {lvl}/{}", research::COMMS_MAX_LEVEL))
+                        .size(9.5)
+                        .color(TEXT_MUTED)
+                        .family(FontFamily::Monospace),
+                );
+                theme::level_pips(ui, lvl, research::COMMS_MAX_LEVEL, accent);
+            });
         });
-        if lvl > 0 {
-            ui.monospace(format!("Now: {}", research::branch_effect(branch, lvl)));
-        } else {
-            ui.monospace("No effect yet");
-        }
-        if !maxed {
-            ui.monospace(format!(
-                "Next Lv{}: {}",
-                next,
-                research::branch_effect(branch, next)
-            ));
-        }
+
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new(research::branch_effect(
+                branch,
+                if maxed { lvl } else { next },
+            ))
+            .size(11.0)
+            .color(TEXT_SECONDARY),
+        );
+
+        ui.add_space(6.0);
         if maxed {
-            ui.label("MAX — fully researched");
+            theme::status_pill(
+                ui,
+                "MAXED",
+                ACCENT_GREEN,
+                with_alpha(ACCENT_GREEN, 28),
+                with_alpha(ACCENT_GREEN, 110),
+            );
         } else {
-            let cost = research::comms_cost(next);
-            let affordable = research.xp >= cost;
-            ui.add_enabled_ui(affordable, |ui| {
-                if ui
-                    .button(format!("Upgrade to Lv{} — {} XP", next, cost))
+            ui.horizontal(|ui| {
+                ui.add_enabled_ui(affordable, |ui| {
+                    if theme::action_button(
+                        ui,
+                        format!("UPGRADE LV{next}  ·  {cost} XP"),
+                        accent,
+                        affordable,
+                        Vec2::new(160.0, 24.0),
+                    )
                     .clicked()
-                {
-                    research.buy_comms(branch);
+                    {
+                        research.buy_comms(branch);
+                    }
+                });
+                if !affordable {
+                    ui.label(
+                        RichText::new(format!("-{} XP", cost - research.xp))
+                            .size(10.0)
+                            .color(TEXT_MUTED)
+                            .family(FontFamily::Monospace),
+                    );
                 }
             });
-            if !affordable {
-                ui.monospace(format!("Need {} XP (have {})", cost, research.xp));
-            }
         }
     });
     ui.add_space(6.0);
