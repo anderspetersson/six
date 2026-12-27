@@ -81,6 +81,7 @@ fn ground_point(
 #[allow(clippy::too_many_arguments)] // Bevy system: many system parameters.
 pub fn handle_input(
     mut player: ResMut<PlayerState>,
+    research: Res<ResearchState>,
     mouse: Res<ButtonInput<MouseButton>>,
     keyboard: Res<ButtonInput<KeyCode>>,
     windows: Query<&Window>,
@@ -92,6 +93,11 @@ pub fn handle_input(
 ) {
     if keyboard.just_pressed(KeyCode::Escape) || mouse.just_pressed(MouseButton::Right) {
         player.selected = None;
+        return;
+    }
+    // While the research-tree modal is open, ground clicks must not
+    // order moves behind it (issue #2).
+    if research.modal_open {
         return;
     }
     if !mouse.just_pressed(MouseButton::Left) {

@@ -80,7 +80,11 @@ impl Plugin for GamePlugin {
             )
             .add_systems(
                 Update,
-                (sigint::toggle_sigint_view, sigint::update_sigint_overlay),
+                (
+                    sigint::toggle_sigint_view,
+                    sigint::update_sigint_overlay,
+                    research::toggle_research_modal,
+                ),
             )
             .add_systems(
                 PostUpdate,

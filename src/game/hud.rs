@@ -1,6 +1,8 @@
-//! egui HUD (GDD §5): top bar (clock/tick/speed/status), right-side
-//! mission panel (objectives, squads, research, events), bottom hints,
-//! and a centered outcome banner with a restart button.
+//! egui HUD (GDD §5): top bar (clock/tick/speed/status, SIGINT and
+//! Research buttons), right-side mission panel (objectives, squads,
+//! map, events), bottom hints, a centered research-tree modal
+//! (issue #2 — buying happens there, not in the right panel), and
+//! a centered outcome banner with a restart button.
 
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, egui, egui::UiBuilder};
@@ -75,6 +77,17 @@ pub fn hud(
                 }
             } else {
                 ui.label("SIGINT locked — research EW Sensors");
+            }
+            ui.separator();
+            if ui
+                .button(if research.modal_open {
+                    format!("Research (T): open · XP {}", research.xp)
+                } else {
+                    format!("Research (T) · XP {}", research.xp)
+                })
+                .clicked()
+            {
+                research.modal_open = !research.modal_open;
             }
             ui.separator();
             let status_color = match mission.status {
@@ -156,80 +169,9 @@ pub fn hud(
             });
             ui.add_space(4.0);
         }
-        ui.separator();
-        ui.heading("Comms / Research");
-        let jam_pct = if research.jam_immune() {
-            100
-        } else if research.jam_resistant() {
-            50
-        } else {
-            0
-        };
-        ui.monospace(format!(
-            "link range {:.0} · jam resist {}% · fire cooldown {:.1}s",
-            research.link_range(),
-            jam_pct,
-            research.attack_cooldown()
-        ));
-        ui.monospace(format!(
-            "sensor range {:.0} · EW Sensors Lv{}",
-            research.sensor_range(),
-            research.level(research::EW_SENSORS)
-        ));
-        ui.label(format!(
-            "XP: {} (earned {})",
-            research.xp, research.total_xp
-        ));
-        egui::ScrollArea::vertical()
-            .max_height(180.0)
-            .id_salt("research")
-            .show(ui, |ui| {
-                for (i, name) in research::COMMS_BRANCHES.iter().enumerate() {
-                    let lvl = research.comms[i];
-                    let cost = research::comms_cost(lvl + 1);
-                    let maxed = lvl >= research::COMMS_MAX_LEVEL;
-                    let label = if maxed {
-                        format!(
-                            "{} Lv{} (max) · {}",
-                            name,
-                            lvl,
-                            research::branch_effect(i, lvl)
-                        )
-                    } else {
-                        format!(
-                            "{} Lv{} → {} ({} XP) · {}",
-                            name,
-                            lvl,
-                            lvl + 1,
-                            cost,
-                            research::branch_effect(i, lvl + 1)
-                        )
-                    };
-                    if maxed || research.xp < cost {
-                        ui.label(&label);
-                    } else if ui.button(&label).clicked() {
-                        research.buy_comms(i);
-                    }
-                }
-                let next = research.services + 1;
-                if next <= 5 {
-                    let cost = research::service_cost(next);
-                    let label = format!(
-                        "Service Lv{}: {} ({} XP) · {}",
-                        next,
-                        research::SERVICES[(next - 1) as usize],
-                        cost,
-                        research::service_effect(next)
-                    );
-                    if research.xp < cost {
-                        ui.label(&label);
-                    } else if ui.button(&label).clicked() {
-                        research.buy_service();
-                    }
-                } else {
-                    ui.label("Services: max level");
-                }
-            });
+        // Research buying lives in the centered research-tree modal
+        // (issue #2), not here — the right panel keeps mission/squad/map
+        // info only. XP is shown on the top-bar Research button.
         ui.separator();
         ui.heading("Map — NATO eastern flank");
         ui.monospace(format!(
@@ -268,8 +210,27 @@ pub fn hud(
     });
 
     egui::Panel::bottom("hints").show(&mut ui, |ui| {
-        ui.monospace("WASD/arrows pan · scroll/Q-E zoom · Z/X rotate · middle-drag pan · click squad to select, click ground to move · Space pause · R restart · Esc deselect · V SIGINT view");
+        ui.monospace("WASD/arrows pan · scroll/Q-E zoom · Z/X rotate · middle-drag pan · click squad to select, click ground to move · Space pause · R restart · Esc deselect · V SIGINT view · T research tree");
     });
+
+    // Research-tree modal (issue #2): centered on the full viewport,
+    // on top of the panels. Buying happens only here; the right panel
+    // keeps mission / squad / map info. Ground clicks are blocked while
+    // it is open (see player::handle_input), so it behaves like a modal.
+    // `constrain_to(viewport_rect)` is what makes the anchor center on
+    // the screen: without it the anchor centers in `content_rect` (the
+    // viewport minus the top/right/bottom panels), which is shifted
+    // left/up by those panels.
+    if research.modal_open {
+        egui::Area::new(egui::Id::new("research_modal"))
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .constrain_to(ctx.viewport_rect())
+            .order(egui::Order::Foreground)
+            .show(&ui, |ui| {
+                ui.set_max_width(760.0);
+                research_modal(ui, &mut research);
+            });
+    }
 
     if sigint.open && research.level(research::EW_SENSORS) > 0 {
         let squad_positions: Vec<Vec3> = squads
@@ -353,4 +314,170 @@ pub fn hud(
         }
         _ => {}
     }
+}
+
+/// The research-tree modal (issue #2): a centered card layout —
+/// Communications as level-pipped cards in two columns, Services as a
+/// sequential chain with a single "buy next" button, and the derived
+/// battalion stats underneath. All buying goes through
+/// `ResearchState::buy_comms` / `buy_service`, so the modal is the
+/// only research UI.
+fn research_modal(ui: &mut egui::Ui, research: &mut ResearchState) {
+    ui.horizontal(|ui| {
+        ui.heading("Research Tree");
+        ui.add_space(12.0);
+        ui.strong(format!(
+            "XP: {} · earned {}",
+            research.xp, research.total_xp
+        ));
+        if ui.button("Close (Esc)").clicked() {
+            research.modal_open = false;
+        }
+    });
+    ui.separator();
+    ui.label(
+        "Research is global: buying a node upgrades the whole battalion at once. T toggles this modal; Esc closes it.",
+    );
+
+    ui.heading("Communications");
+    ui.columns_const(|[left, right]| {
+        for i in 0..3 {
+            comms_card(left, research, i);
+        }
+        for i in 3..6 {
+            comms_card(right, research, i);
+        }
+    });
+
+    ui.separator();
+    ui.heading("Services — sequential");
+    ui.horizontal(|ui| {
+        for (idx, name) in research::SERVICES.iter().enumerate() {
+            let level = idx as u8 + 1;
+            let owned = research.services >= level;
+            let is_next = research.services + 1 == level;
+            ui.group(|ui| {
+                let (text, color) = if owned {
+                    (
+                        format!("✓ {level}. {name}"),
+                        egui::Color32::from_rgb(120, 220, 120),
+                    )
+                } else if is_next {
+                    (
+                        format!("{level}. {name} — next"),
+                        egui::Color32::from_rgb(220, 220, 180),
+                    )
+                } else {
+                    (
+                        format!("{level}. {name}"),
+                        egui::Color32::from_rgb(150, 150, 150),
+                    )
+                };
+                ui.colored_label(color, text);
+                ui.monospace(match (owned, is_next) {
+                    (true, _) => format!("Owned — {}", research::service_effect(level)),
+                    (false, true) => format!("Next — {}", research::service_effect(level)),
+                    _ => research::service_effect(level).to_owned(),
+                });
+            });
+        }
+    });
+    let next = research.services + 1;
+    if next <= 5 {
+        let cost = research::service_cost(next);
+        let affordable = research.xp >= cost;
+        ui.add_enabled_ui(affordable, |ui| {
+            if ui
+                .button(format!(
+                    "Buy Service Lv{}: {} — {} XP · {}",
+                    next,
+                    research::SERVICES[(next - 1) as usize],
+                    cost,
+                    research::service_effect(next)
+                ))
+                .clicked()
+            {
+                research.buy_service();
+            }
+        });
+        if !affordable {
+            ui.monospace(format!("Need {} XP (have {})", cost, research.xp));
+        }
+    } else {
+        ui.label("Services: max level");
+    }
+
+    ui.separator();
+    ui.heading("Current battalion stats");
+    let jam_pct = if research.jam_immune() {
+        100
+    } else if research.jam_resistant() {
+        50
+    } else {
+        0
+    };
+    ui.monospace(format!(
+        "link range {:.0} · jam resist {}% · fire cooldown {:.1}s · sensor range {:.0} · EW Sensors Lv{}",
+        research.link_range(),
+        jam_pct,
+        research.attack_cooldown(),
+        research.sensor_range(),
+        research.level(research::EW_SENSORS)
+    ));
+    ui.monospace(format!(
+        "attack range {:.0} · damage {} · speed {:.1}",
+        research.squad_attack_range(),
+        research.squad_damage(),
+        6.0 + research.squad_speed_bonus()
+    ));
+}
+
+/// One Communications card: name, level pips, current/next effect, and a
+/// single upgrade button (disabled when unaffordable or maxed).
+fn comms_card(ui: &mut egui::Ui, research: &mut ResearchState, branch: usize) {
+    let name = research::COMMS_BRANCHES[branch];
+    let lvl = research.level(branch);
+    let maxed = lvl >= research::COMMS_MAX_LEVEL;
+    let next = lvl + 1;
+    ui.group(|ui| {
+        ui.horizontal(|ui| {
+            ui.strong(name);
+            ui.add_space(8.0);
+            ui.monospace(format!(
+                "{} {}",
+                "●".repeat(lvl as usize),
+                "○".repeat((research::COMMS_MAX_LEVEL - lvl) as usize)
+            ));
+        });
+        if lvl > 0 {
+            ui.monospace(format!("Now: {}", research::branch_effect(branch, lvl)));
+        } else {
+            ui.monospace("No effect yet");
+        }
+        if !maxed {
+            ui.monospace(format!(
+                "Next Lv{}: {}",
+                next,
+                research::branch_effect(branch, next)
+            ));
+        }
+        if maxed {
+            ui.label("MAX — fully researched");
+        } else {
+            let cost = research::comms_cost(next);
+            let affordable = research.xp >= cost;
+            ui.add_enabled_ui(affordable, |ui| {
+                if ui
+                    .button(format!("Upgrade to Lv{} — {} XP", next, cost))
+                    .clicked()
+                {
+                    research.buy_comms(branch);
+                }
+            });
+            if !affordable {
+                ui.monospace(format!("Need {} XP (have {})", cost, research.xp));
+            }
+        }
+    });
+    ui.add_space(6.0);
 }

@@ -31,6 +31,9 @@ pub struct ResearchState {
     pub services: u8,
     /// Whether mission-end survival XP has been granted.
     pub end_xp_granted: bool,
+    /// Whether the research-tree modal (issue #2) is open. Reset on restart
+    /// along with the rest of the state.
+    pub modal_open: bool,
 }
 
 pub const XP_PER_KILL: u32 = 10;
@@ -175,6 +178,20 @@ impl ResearchState {
     }
 }
 
+/// Toggle the research-tree modal: `T` opens/closes it, `Esc` closes it.
+/// The HUD's Research button toggles it too; while it is open, ground
+/// clicks are ignored so the modal behaves like a modal.
+pub fn toggle_research_modal(
+    keyboard: Res<ButtonInput<KeyCode>>,
+    mut research: ResMut<ResearchState>,
+) {
+    if keyboard.just_pressed(KeyCode::KeyT) {
+        research.modal_open = !research.modal_open;
+    } else if keyboard.just_pressed(KeyCode::Escape) && research.modal_open {
+        research.modal_open = false;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -185,6 +202,12 @@ mod tests {
             total_xp: xp,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn research_modal_starts_closed() {
+        // The modal is closed until the player opens it (issue #2).
+        assert!(!ResearchState::default().modal_open);
     }
 
     #[test]
