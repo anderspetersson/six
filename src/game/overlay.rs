@@ -1,7 +1,8 @@
-//! Comms overlay (GDD §5): emissive rings mark squads (green) and enemies
-//! (red), link lines connect friendly squads and HQ with quality-colored
-//! emissive cylinders, health bars float above every unit, and the selected
-//! squad gets a cyan ring plus a destination marker. Rebuilt each frame.
+//! Comms overlay (GDD §5): link lines connect friendly squads and HQ
+//! with quality-colored emissive cylinders, health bars float above
+//! every unit, EW jammers show their jam-radius ring, and the selected
+//! unit shows a subtle flat cyan backing under its symbol plus a
+//! destination marker. Rebuilt each frame.
 
 use bevy::prelude::*;
 
@@ -179,22 +180,20 @@ pub fn update_comms_overlay(
             squad.max_hp,
             true,
         );
-        let ring_col = if player.selected == Some(ent) {
-            Color::srgb(0.35, 0.9, 0.95)
-        } else {
-            Color::srgb(0.55, 0.85, 0.55)
-        };
-        commands.spawn((
-            OverlayMarker,
-            Transform::from_translation(transform.translation + Vec3::Y * 1.4),
-            Mesh3d(meshes.add(Torus::new(1.6, 0.12))),
-            MeshMaterial3d(materials.add(StandardMaterial {
-                base_color: ring_col,
-                emissive: ring_col.into(),
-                perceptual_roughness: 0.4,
-                ..default()
-            })),
-        ));
+        if player.selected == Some(ent) {
+            commands.spawn((
+                OverlayMarker,
+                Transform::from_translation(transform.translation - Vec3::Y * 0.02)
+                    .with_scale(squad.kind.icon_scale() * 1.12),
+                Mesh3d(meshes.add(Plane3d::default())),
+                MeshMaterial3d(materials.add(StandardMaterial {
+                    base_color: Color::srgba(0.25, 0.90, 1.0, 0.35),
+                    alpha_mode: AlphaMode::Blend,
+                    unlit: true,
+                    ..default()
+                })),
+            ));
+        }
         if player.selected == Some(ent)
             && let Some(dest) = squad.destination
         {
@@ -261,17 +260,6 @@ pub fn update_comms_overlay(
             enemy.max_hp,
             false,
         );
-        commands.spawn((
-            OverlayMarker,
-            Transform::from_translation(transform.translation + Vec3::Y * 1.15),
-            Mesh3d(meshes.add(Cone::new(1.1, 1.4))),
-            MeshMaterial3d(materials.add(StandardMaterial {
-                base_color: Color::srgb(0.95, 0.45, 0.40),
-                emissive: Color::srgb(0.95, 0.45, 0.40).into(),
-                perceptual_roughness: 0.4,
-                ..default()
-            })),
-        ));
         if enemy.ew {
             let s = (JAM_RADIUS / 1.6) * (1.0 + 0.05 * pulse);
             commands.spawn((

@@ -126,14 +126,21 @@ pub fn hud(
         ));
         ui.label(format!("Enemies alive: {}", mission.enemies_alive));
         ui.separator();
-        ui.heading("Squads");
-        for (ent, squad, _) in &squads {
+        ui.heading("Units");
+        let link_range = research.link_range();
+        let sensor_positions: Vec<Vec3> = squads
+            .iter()
+            .filter(|(_, s, _)| s.hp > 0 && s.kind.has_sensors())
+            .map(|(_, _, t)| t.translation)
+            .collect();
+        for (ent, squad, transform) in &squads {
             let dead = squad.hp <= 0;
             let selected = player.selected == Some(ent);
             ui.group(|ui| {
                 ui.strong(format!(
-                    "{}{}",
+                    "{} ({}){}",
                     squad.name,
+                    squad.kind.label(),
                     if dead {
                         " [LOST]"
                     } else if selected {
@@ -150,11 +157,26 @@ pub fn hud(
                 )));
                 if !dead {
                     ui.monospace(format!(
-                        "dmg {} · range {:.0} · speed {:.1}",
-                        research.squad_damage(),
-                        research.squad_attack_range(),
-                        6.0 + research.squad_speed_bonus()
+                        "dmg {} · range {:.0} · speed {:.1}{}",
+                        squad.kind.damage(&research),
+                        squad.kind.attack_range(&research),
+                        squad.kind.move_speed(&research),
+                        if squad.kind.has_sensors() {
+                            ""
+                        } else {
+                            " · no sensors"
+                        }
                     ));
+                    if !squad.kind.has_sensors() {
+                        let linked = sensor_positions
+                            .iter()
+                            .any(|sp| transform.translation.distance(*sp) <= link_range);
+                        ui.monospace(if linked {
+                            "spotter link: OK"
+                        } else {
+                            "spotter link: NONE (cannot fire)"
+                        });
+                    }
                     if let Some(dest) = squad.destination {
                         // Display relative to the anchor (game space), not user-space.
                         ui.monospace(format!(
@@ -224,7 +246,7 @@ pub fn hud(
     if sigint.open && research.level(research::EW_SENSORS) > 0 {
         let squad_positions: Vec<Vec3> = squads
             .iter()
-            .filter(|(_, s, _)| s.hp > 0)
+            .filter(|(_, s, _)| s.hp > 0 && s.kind.has_sensors())
             .map(|(_, _, t)| t.translation)
             .collect();
         let enemy_list: Vec<(Vec3, bool, u32)> = enemies

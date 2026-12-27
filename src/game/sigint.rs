@@ -179,7 +179,7 @@ pub fn update_sigint_overlay(
     let pulse = (time.elapsed_secs() * 4.0).sin() * 0.5 + 0.5;
     let squad_positions: Vec<Vec3> = squads
         .iter()
-        .filter(|(s, _)| s.hp > 0)
+        .filter(|(s, _)| s.hp > 0 && s.kind.has_sensors())
         .map(|(_, t)| t.translation)
         .collect();
     let live_enemies: Vec<(Vec3, bool)> = enemies

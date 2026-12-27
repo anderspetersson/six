@@ -124,8 +124,8 @@ Between missions: spend earned XP on the research tree (§7), equip researched t
 From the reference image: **low-poly, blocky, flat-shaded, muted natural palette** (sage greens, khaki, sand, slate), simple extruded geometry with no textures, angled top-down camera, and a dense, dark, information-first HUD with small monospace-ish labels and scrolling lists.
 
 Applied here:
-- **World:** the NATO eastern-flank map — the streamed topo background shows the real geography (Baltic Sea, Vistula, cities), the front line is marked with an amber line and posts, and hedgerows and trees are flat icons. Readable silhouette over realism.
-- **Units:** flat NATO-style map-symbol icons (squad, HQ star-in-circle, hostile X, EW arcs) drawn as procedural textures on ground-anchored planes — abstracted counters, not simulated soldier-by-soldier, and not 3D models.
+- **World:** the NATO eastern-flank map — the streamed topo background shows the real geography (Baltic Sea, Vistula, cities, vegetation), and the front line is marked with an amber line and posts. Readable silhouette over realism.
+- **Units:** flat **NATO APP-6(E) Version 2** map symbols (mechanized infantry, mortar, field artillery, Signal Battalion HQ, hostile infantry, hostile EW) generated via `milsymbol` and rasterized to RGBA textures on ground-anchored planes — kept north-up and unlit for legibility (issue #14). Non-military 2D decorations (trees, hedgerows) are removed since the Esri World Topo Map provides terrain detail.
 - **The network overlay is the visual centerpiece:** emissive nodes, arcing link lines colored by quality (green/amber/red), thickness by capacity, pulse animations for active traffic. Jammers render as pulsing dark-red cones.
 - **UI:** dark panels over the 3D world, right-side scrolling contract list (directly analogous to the reference's campaign list), top bar with tick/clock/budget, bottom tool palette.
 
@@ -162,6 +162,8 @@ Research is **global**: buying a node raises the level for the whole battalion a
 - **Satcom** — attack range +1.2 and damage +1 per level.
 
 **Sensor sharing** (issue #6): a squad engages an enemy directly if the enemy is within its own attack range. Otherwise, if another squad *spots* the enemy (within attack range) **and** is within **comms range** (`link_range`, widened by VHF/LTE), the contact is shared and the squad may engage it — dealing +1 damage. Sensor sharing is gated by **comms range only — not BFT**. BFT (Services Lv2) is about *friendly* positions (blue-force tracking), not enemy contacts; see issue #8 for the deferred BFT implementation.
+
+**Indirect fire — Mortar & Artillery (issue #13):** alongside the three mechanized infantry squads, the player commands a **Mortar** section (long range 28, high damage +3 over infantry) and a **Field Artillery** platoon (very long range 55, very high damage +6 over infantry). Neither unit has sensors: they cannot spot enemies, detect emitters in SIGINT, or share contacts. To fire, an artillery or mortar unit must be within comms range (`link_range`, widened by VHF/LTE) of a live sensor-capable unit (infantry) that has sensor/spot range to the enemy, and the enemy must be inside the weapon's own range.
 
 **SIGINT view (issue #1):** once EW Sensors is researched, pressing `V` (or the SIGINT button in the top bar) pulls up a SIGINT view: an emitter list — bearing, range, signal strength and frequency for every enemy emitter within sensor range — with a spectrum strip, and purple fan lines drawn from each detecting squad to its emitters on the world. A squad whose own sensor detects an enemy may engage it even beyond its weapon range.
 

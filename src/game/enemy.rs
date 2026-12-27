@@ -6,7 +6,7 @@
 
 use super::research::ResearchState;
 use super::terrain::{GroundAnchored, shift};
-use super::world::{MAP_EXTENT, Squad};
+use super::world::{MAP_EXTENT, Squad, UnitKind};
 use bevy::prelude::*;
 
 /// Enemies per wave: wave 1 = 3, grows by 1 each wave.
@@ -104,7 +104,11 @@ fn spawn_one(
             wave,
         },
         Name::new(format!("Enemy W{} {}", wave, idx + 1)),
-        Transform::from_translation(shift(world, pos)).with_scale(Vec3::new(3.4, 1.0, 3.4)),
+        Transform::from_translation(shift(world, pos)).with_scale(if ew {
+            Vec3::new(4.0, 1.0, 4.0)
+        } else {
+            Vec3::new(3.8, 1.0, 3.8)
+        }),
         Mesh3d(icons.plane.clone()),
         MeshMaterial3d(if ew {
             icons.enemy_ew.clone()
@@ -279,9 +283,6 @@ pub fn enemy_ai(
                 .clamp(-MAP_EXTENT, MAP_EXTENT)
                 + world.origin_offset.z;
         }
-        if dir != Vec3::ZERO {
-            transform.rotation = Quat::from_rotation_y((-dir.x).atan2(-dir.z));
-        }
     }
     for ent in to_remove {
         commands.entity(ent).despawn();
@@ -325,14 +326,62 @@ pub fn has_shared_spotter(
     })
 }
 
-/// Resolve combat: squads fire at the nearest enemy they can engage
-/// (research sets range/damage/cooldown, jam fields reduce damage unless
-/// HF is researched), enemies hit the nearest squad on their cooldown.
-/// A squad engages an enemy directly if it spots it (within attack range),
-/// or via sensor sharing if another squad spots it and is within comms
-/// range (`link_range`, widened by VHF/LTE) — shared contacts deal +1
-/// damage. Kills grant XP and spawn feedback bursts; dead enemies are
-/// despawned by `enemy_ai`.
+/// Whether a unit of `firing_kind` at `firing_pos` can engage `enemy_pos`,
+/// given the positions of other live sensor-capable units (`sensor_spotters`).
+///
+/// Returns `Some(shared)` when engageable (`shared == true` when firing on
+/// a contact shared over comms), or `None` otherwise:
+/// - Units with sensors (Infantry) may engage directly if the enemy is
+///   within their own attack range or EW sensor range, or via a linked
+///   sensor spotter.
+/// - Units without sensors (Mortar, Artillery) can ONLY engage if the
+///   enemy is within their own attack range AND at least one live
+///   sensor-capable unit within `link_range` has sensor range to it.
+pub fn can_engage_enemy(
+    firing_kind: UnitKind,
+    firing_pos: Vec3,
+    enemy_pos: Vec3,
+    firing_attack_range: f32,
+    sensor_spotter_range: f32,
+    sensor_spotters: &[Vec3],
+    link_range: f32,
+) -> Option<bool> {
+    let dist = firing_pos.distance(enemy_pos);
+    let shared = has_shared_spotter(
+        firing_pos,
+        enemy_pos,
+        sensor_spotters,
+        sensor_spotter_range,
+        link_range,
+    );
+    if firing_kind.has_sensors() {
+        let direct = spots_enemy(firing_pos, enemy_pos, firing_attack_range);
+        let own_sensor = dist <= sensor_spotter_range;
+        if direct || own_sensor || shared {
+            Some(shared)
+        } else {
+            None
+        }
+    } else if dist <= firing_attack_range && shared {
+        Some(true)
+    } else {
+        None
+    }
+}
+
+/// Resolve combat: friendly units fire at the nearest enemy they can
+/// engage (per-unit range/damage/cooldown; jam fields reduce damage
+/// unless HF is researched), enemies hit the nearest unit on their
+/// cooldown.
+/// - Infantry (with sensors) engage directly if they spot the enemy
+///   (within attack or sensor range), or via sensor sharing from another
+///   sensor-capable unit within comms range (`link_range`).
+/// - Mortar and Artillery (no sensors) can ONLY fire at enemies within
+///   their own attack range when communicating with a sensor-capable unit
+///   within `link_range` that has sensor range to the enemy.
+///
+/// Shared contacts deal +1 damage. Kills grant XP and spawn feedback
+/// bursts; dead enemies are despawned by `enemy_ai`.
 #[allow(clippy::too_many_arguments)]
 pub fn resolve_combat(
     mut commands: Commands,
@@ -350,9 +399,8 @@ pub fn resolve_combat(
         return;
     }
     let dt = time.delta_secs() * clock.speed;
-    let range = research.squad_attack_range();
     let link_range = research.link_range();
-    let sensor_range = research.sensor_range();
+    let spotter_range = research.squad_attack_range().max(research.sensor_range());
     let enemy_info: Vec<(Vec3, bool)> = enemies
         .iter()
         .filter(|(_, e, _)| e.hp > 0)
@@ -363,13 +411,14 @@ pub fn resolve_combat(
         .filter(|(_, e, _)| e.hp > 0)
         .map(|(ent, _, t)| (ent, t.translation))
         .collect();
-    let squad_positions: Vec<(Entity, Vec3)> = squads
+    // Only live units that carry sensors can spot targets and share contacts.
+    let sensor_positions: Vec<(Entity, Vec3)> = squads
         .iter()
-        .filter(|(_, s, _)| s.hp > 0)
+        .filter(|(_, s, _)| s.hp > 0 && s.kind.has_sensors())
         .map(|(ent, _, t)| (ent, t.translation))
         .collect();
 
-    // Squads fire (cooldown-gated).
+    // Friendly units fire (cooldown-gated).
     for (ent, mut squad, squad_transform) in squads.iter_mut() {
         if squad.hp <= 0 {
             continue;
@@ -379,8 +428,9 @@ pub fn resolve_combat(
             continue;
         }
         let sq_pos = squad_transform.translation;
-        // Other live squads, whose spotted contacts this squad may share.
-        let other_positions: Vec<Vec3> = squad_positions
+        let range = squad.kind.attack_range(&research);
+        // Other live sensor-capable units whose spotted contacts can be shared.
+        let other_spotters: Vec<Vec3> = sensor_positions
             .iter()
             .filter(|(e, _)| *e != ent)
             .map(|(_, p)| *p)
@@ -389,10 +439,15 @@ pub fn resolve_combat(
         let mut best_enemy: Option<Entity> = None;
         let mut best_shared = false;
         for (eent, epos) in &enemy_positions {
-            let direct = spots_enemy(sq_pos, *epos, range);
-            let shared = has_shared_spotter(sq_pos, *epos, &other_positions, range, link_range);
-            let own_sensor = sq_pos.distance(*epos) <= sensor_range;
-            if direct || shared || own_sensor {
+            if let Some(shared) = can_engage_enemy(
+                squad.kind,
+                sq_pos,
+                *epos,
+                range,
+                spotter_range,
+                &other_spotters,
+                link_range,
+            ) {
                 let d = sq_pos.distance(*epos);
                 if d < best_dist {
                     best_dist = d;
@@ -404,7 +459,8 @@ pub fn resolve_combat(
         let Some(eent) = best_enemy else {
             continue;
         };
-        let mut dmg = research.jammed_damage(research.squad_damage(), jammed(sq_pos, &enemy_info));
+        let base_dmg = squad.kind.damage(&research);
+        let mut dmg = research.jammed_damage(base_dmg, jammed(sq_pos, &enemy_info));
         if best_shared {
             dmg += 1;
         } // shared sensor contact: +1 damage
@@ -412,14 +468,19 @@ pub fn resolve_combat(
             continue;
         };
         enemy.hp -= dmg;
-        squad.attack_timer = research.attack_cooldown();
+        squad.attack_timer = squad.kind.attack_cooldown(&research);
+        let tracer_color = match squad.kind {
+            UnitKind::Infantry => Color::srgb(0.95, 0.85, 0.45),
+            UnitKind::Mortar => Color::srgb(0.95, 0.65, 0.25),
+            UnitKind::Artillery => Color::srgb(1.0, 0.92, 0.72),
+        };
         super::effects::spawn_tracer(
             &mut commands,
             &mut meshes,
             &mut materials,
             sq_pos,
             et.translation,
-            Color::srgb(0.95, 0.85, 0.45),
+            tracer_color,
         );
         if enemy.hp <= 0 {
             research.grant_xp(super::research::XP_PER_KILL);
@@ -542,5 +603,95 @@ mod tests {
             6.0,
             36.0
         ));
+    }
+
+    #[test]
+    fn artillery_and_mortar_require_linked_sensor_spotter() {
+        let enemy = Vec3::new(30.0, 0.0, 0.0);
+        let artillery = Vec3::new(-10.0, 0.0, 0.0); // distance 40 <= 55
+        let mortar = Vec3::new(5.0, 0.0, 0.0); // distance 25 <= 28
+
+        // No sensor spotters: neither artillery nor mortar can fire even
+        // though the enemy is well inside their weapon range.
+        assert_eq!(
+            can_engage_enemy(UnitKind::Artillery, artillery, enemy, 55.0, 12.0, &[], 18.0),
+            None
+        );
+        assert_eq!(
+            can_engage_enemy(UnitKind::Mortar, mortar, enemy, 28.0, 12.0, &[], 18.0),
+            None
+        );
+
+        // Enemy is outside mortar's weapon range, even with a linked spotter.
+        let near_spotter = vec![Vec3::new(22.0, 0.0, 0.0)]; // sees enemy (8 <= 12), 17 from mortar
+        assert_eq!(
+            can_engage_enemy(
+                UnitKind::Mortar,
+                Vec3::new(0.0, 0.0, 0.0), // distance 30 > 28
+                enemy,
+                28.0,
+                12.0,
+                &near_spotter,
+                18.0
+            ),
+            None
+        );
+
+        // Spotter sees enemy (8 <= 12) and is within link_range (17 <= 18) of mortar: fires!
+        assert_eq!(
+            can_engage_enemy(
+                UnitKind::Mortar,
+                mortar,
+                enemy,
+                28.0,
+                12.0,
+                &near_spotter,
+                18.0
+            ),
+            Some(true)
+        );
+
+        // Same spotter is 32 away from artillery (> link_range 18): blocked!
+        assert_eq!(
+            can_engage_enemy(
+                UnitKind::Artillery,
+                artillery,
+                enemy,
+                55.0,
+                12.0,
+                &near_spotter,
+                18.0
+            ),
+            None
+        );
+
+        // With wider comms range (36 >= 32), artillery can now fire!
+        assert_eq!(
+            can_engage_enemy(
+                UnitKind::Artillery,
+                artillery,
+                enemy,
+                55.0,
+                12.0,
+                &near_spotter,
+                36.0
+            ),
+            Some(true)
+        );
+
+        // Enemy out of sensor range (14 > 12): even linked, artillery cannot fire.
+        let blind_spotter = vec![Vec3::new(16.0, 0.0, 0.0)];
+        assert_eq!(
+            can_engage_enemy(
+                UnitKind::Artillery,
+                artillery,
+                enemy,
+                55.0,
+                12.0,
+                &blind_spotter,
+                36.0
+            ),
+            None
+        );
     }
 }

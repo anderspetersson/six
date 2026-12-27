@@ -1,342 +1,244 @@
-//! Flat map-symbol icons (issue #12): units and decorations are icons,
-//! not 3D models. Each icon is a procedurally drawn RGBA texture on a
-//! shared unit `Plane3d` (normal +Y, lying in the XZ plane), so an icon
-//! rides the terrain via `GroundAnchored` and turns with the unit's
-//! heading via its `Transform` Y-rotation, exactly like the old
-//! counters did. No external assets: the textures are generated at
-//! startup into an [`IconSet`] resource, once, and reused by every
-//! spawn (initial, waves, restarts).
+//! NATO APP-6(E) Version 2 map symbols (issues #12, #13, #14).
 //!
-//! Orientation: `Plane3d` UVs run `u` along +X and `v` along +Z, and
-//! texture row 0 is sampled at `v = 0`, i.e. the -Z (forward) edge.
-//! So in the generated buffer, row 0 is the forward edge and the last
-//! row is the rear; the squad's chevron is drawn at the top of the
-//! buffer to point forward. All other symbols are symmetric.
+//! Every 2D unit/HQ symbol on the map is generated from its official
+//! 20-digit APP-6(E) Version 2 SIDC using the native Rust `milsymbol`
+//! crate with `Standard::App6EVersion2`, then rasterized to an RGBA
+//! texture via `resvg` on a shared unit `Plane3d` (normal +Y, lying in
+//! the XZ plane). Icons ride the terrain via `GroundAnchored` and stay
+//! north-up (unrotated) so NATO frames, echelon dots/bars, and HQ
+//! staffs remain legible.
+//!
+//! Non-military map decorations (trees, hedgerows) were removed so that
+//! all 2D map objects are authentic APP-6(E) symbols; the streamed
+//! Esri World Topo Map tiles supply real terrain features underneath.
 
-use super::world::SQUAD_STARTS;
+use super::world::UnitKind;
 use bevy::asset::RenderAssetUsages;
 use bevy::material::AlphaMode;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use milsymbol::options::TextField;
+use milsymbol::{Renderer, Standard};
+use resvg::{tiny_skia, usvg};
 
-/// Icon texture edge in pixels.
-const ICON_SIZE: u32 = 64;
+/// Rasterized symbol texture edge in pixels.
+const ICON_SIZE: u32 = 128;
 
-/// All icon handles, built once at startup.
+/// Relative symbol size passed to `milsymbol` (pixel units before fit).
+const SYMBOL_SIZE: f64 = 64.0;
+
+/// Padding in pixels kept around the fitted symbol inside the texture.
+const ICON_PADDING: f32 = 6.0;
+
+/// APP-6(E) Version 2 (`16`) SIDCs — Symbol Set `10` (Land Unit).
+///
+/// Format: VV AA SS T H EE FFFFFF M1 M2
+/// - `16`: APP-6(E) Version 2
+/// - `03` / `06`: Friend / Hostile
+/// - `10`: Land Unit
+/// - `0`: Present
+/// - `0` / `2`: None / Headquarters
+/// - `12` / `13` / `14` / `16`: Squad / Section / Platoon / Battalion
+pub const SIDC_INFANTRY: &str = "16031000121211020000";
+pub const SIDC_MORTAR: &str = "16031000131308000000";
+pub const SIDC_ARTILLERY: &str = "16031000141303000000";
+pub const SIDC_HQ: &str = "16031002161110000000";
+pub const SIDC_ENEMY: &str = "16061000121211000000";
+pub const SIDC_ENEMY_EW: &str = "16061000121505000000";
+
+/// All APP-6(E) icon handles, built once at startup.
 #[derive(Resource)]
 pub struct IconSet {
     /// Unit `Plane3d` (1 x 1, +Y normal); scale it per icon.
     pub plane: Handle<Mesh>,
-    /// One per squad, indexed by `squad_id - 1`.
-    pub squad: [Handle<StandardMaterial>; 3],
-    /// Plain hostile unit.
+    /// Friendly mechanized infantry squads, indexed by `id - 1`.
+    pub infantry: [Handle<StandardMaterial>; 3],
+    /// Friendly mortar section.
+    pub mortar: Handle<StandardMaterial>,
+    /// Friendly field artillery platoon.
+    pub artillery: Handle<StandardMaterial>,
+    /// Hostile infantry unit.
     pub enemy: Handle<StandardMaterial>,
-    /// EW (jammer) hostile unit.
+    /// Hostile electromagnetic warfare (jammer) unit.
     pub enemy_ew: Handle<StandardMaterial>,
-    /// HQ (NATO star-in-circle symbol).
+    /// Friendly Signal Battalion HQ.
     pub hq: Handle<StandardMaterial>,
-    /// Tree decoration.
-    pub tree: Handle<StandardMaterial>,
-    /// Hedgerow decoration (long axis along U / local +X).
-    pub hedgerow: Handle<StandardMaterial>,
 }
 
 impl IconSet {
-    /// The icon for squad `id` (1-based, as in `SQUAD_STARTS`).
-    pub fn squad_for(&self, id: u32) -> Handle<StandardMaterial> {
-        self.squad[(id.saturating_sub(1) as usize) % self.squad.len()].clone()
-    }
-}
-
-/// A 64x64 RGBA buffer, row-major, row 0 = forward (-Z) edge.
-struct Canvas {
-    data: Vec<u8>,
-}
-
-impl Canvas {
-    fn new() -> Self {
-        Self {
-            data: vec![0; (ICON_SIZE * ICON_SIZE * 4) as usize],
-        }
-    }
-
-    fn set(&mut self, x: i32, y: i32, color: Color) {
-        if x < 0 || y < 0 || x >= ICON_SIZE as i32 || y >= ICON_SIZE as i32 {
-            return;
-        }
-        let s = color.to_srgba();
-        let i = ((y as usize * ICON_SIZE as usize) + x as usize) * 4;
-        self.data[i] = (s.red.clamp(0.0, 1.0) * 255.0) as u8;
-        self.data[i + 1] = (s.green.clamp(0.0, 1.0) * 255.0) as u8;
-        self.data[i + 2] = (s.blue.clamp(0.0, 1.0) * 255.0) as u8;
-        self.data[i + 3] = (s.alpha.clamp(0.0, 1.0) * 255.0) as u8;
-    }
-
-    /// Filled disc centred at (cx, cy).
-    fn disc(&mut self, cx: f32, cy: f32, r: f32, color: Color) {
-        let x0 = (cx - r).floor() as i32;
-        let x1 = (cx + r).ceil() as i32;
-        let y0 = (cy - r).floor() as i32;
-        let y1 = (cy + r).ceil() as i32;
-        for y in y0..=y1 {
-            for x in x0..=x1 {
-                if (x as f32 + 0.5 - cx).hypot(y as f32 + 0.5 - cy) <= r {
-                    self.set(x, y, color);
-                }
+    /// The APP-6(E) material for a friendly unit (`id` is 1-based).
+    pub fn unit_for(&self, kind: UnitKind, id: u32) -> Handle<StandardMaterial> {
+        match kind {
+            UnitKind::Infantry => {
+                self.infantry[(id.saturating_sub(1) as usize) % self.infantry.len()].clone()
             }
+            UnitKind::Mortar => self.mortar.clone(),
+            UnitKind::Artillery => self.artillery.clone(),
         }
     }
+}
 
-    /// Ring (annulus) centred at (cx, cy), outer radius `r`, band `thickness`.
-    fn ring(&mut self, cx: f32, cy: f32, r: f32, thickness: f32, color: Color) {
-        let x0 = (cx - r).floor() as i32;
-        let x1 = (cx + r).ceil() as i32;
-        let y0 = (cy - r).floor() as i32;
-        let y1 = (cy + r).ceil() as i32;
-        for y in y0..=y1 {
-            for x in x0..=x1 {
-                let d = (x as f32 + 0.5 - cx).hypot(y as f32 + 0.5 - cy);
-                if d <= r && d >= r - thickness {
-                    self.set(x, y, color);
-                }
-            }
+/// Render an APP-6(E) Version 2 SIDC to SVG with an optional unique
+/// designation label (e.g. `"1"`, `"2"`, `"3"`).
+pub fn render_app6e_svg(sidc: &str, designation: Option<&str>) -> String {
+    let renderer = Renderer::builder()
+        .standard(Standard::App6EVersion2)
+        .build();
+    let mut builder = renderer
+        .symbol(sidc)
+        .strict()
+        .size(SYMBOL_SIZE)
+        .outline_width(2.0);
+    if let Some(label) = designation {
+        builder = builder.text(TextField::UniqueDesignation, label);
+    }
+    builder
+        .render()
+        .unwrap_or_else(|e| panic!("failed to render APP-6E SIDC {sidc}: {e}"))
+        .to_svg()
+}
+
+/// Rasterize an SVG string into an un-premultiplied RGBA buffer of size
+/// `ICON_SIZE x ICON_SIZE`, preserving aspect ratio and centering the
+/// symbol inside the canvas.
+fn rasterize_svg(svg: &str, font_resolver: &usvg::FontdbResolver) -> Vec<u8> {
+    let opt = usvg::Options::default();
+    let resolvers = usvg::Resolvers {
+        font: font_resolver,
+        ..usvg::Resolvers::default()
+    };
+    let tree = usvg::Tree::from_data(svg.as_bytes(), &opt, &resolvers)
+        .unwrap_or_else(|e| panic!("failed to parse APP-6E SVG: {e}"));
+
+    let size = tree.size();
+    let target = ICON_SIZE as f32;
+    let available = target - 2.0 * ICON_PADDING;
+    let scale = (available / size.width().max(1.0)).min(available / size.height().max(1.0));
+    let tx = (target - size.width() * scale) * 0.5;
+    let ty = (target - size.height() * scale) * 0.5;
+    let transform = tiny_skia::Transform::from_scale(scale, scale).post_translate(tx, ty);
+
+    let mut pixmap =
+        tiny_skia::Pixmap::new(ICON_SIZE, ICON_SIZE).expect("ICON_SIZE must be non-zero");
+    resvg::render(&tree, transform, &mut pixmap.as_mut());
+
+    // `tiny_skia` outputs premultiplied RGBA; convert to straight RGBA
+    // for Bevy's `Rgba8UnormSrgb` alpha blending.
+    let mut data = pixmap.take();
+    for px in data.as_chunks_mut::<4>().0 {
+        let a = px[3];
+        if a > 0 && a < 255 {
+            let inv = 255.0 / f32::from(a);
+            px[0] = (f32::from(px[0]) * inv).round().min(255.0) as u8;
+            px[1] = (f32::from(px[1]) * inv).round().min(255.0) as u8;
+            px[2] = (f32::from(px[2]) * inv).round().min(255.0) as u8;
         }
     }
-
-    /// Filled diamond with horizontal radius `rx` and vertical radius `ry`.
-    fn diamond(&mut self, cx: f32, cy: f32, rx: f32, ry: f32, color: Color) {
-        let x0 = (cx - rx).floor() as i32;
-        let x1 = (cx + rx).ceil() as i32;
-        let y0 = (cy - ry).floor() as i32;
-        let y1 = (cy + ry).ceil() as i32;
-        for y in y0..=y1 {
-            for x in x0..=x1 {
-                if (x as f32 + 0.5 - cx).abs() / rx + (y as f32 + 0.5 - cy).abs() / ry <= 1.0 {
-                    self.set(x, y, color);
-                }
-            }
-        }
-    }
-
-    /// Filled axis-aligned rectangle, inclusive bounds.
-    fn rect(&mut self, x0: i32, y0: i32, x1: i32, y1: i32, color: Color) {
-        for y in y0..=y1 {
-            for x in x0..=x1 {
-                self.set(x, y, color);
-            }
-        }
-    }
-
-    /// Thick segment from (x0, y0) to (x1, y1), stamped as discs.
-    fn segment(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, thickness: f32, color: Color) {
-        let steps = ((x1 - x0).hypot(y1 - y0) * 2.0).ceil() as i32;
-        for i in 0..=steps.max(1) {
-            let t = i as f32 / steps.max(1) as f32;
-            self.disc(
-                x0 + (x1 - x0) * t,
-                y0 + (y1 - y0) * t,
-                thickness * 0.5,
-                color,
-            );
-        }
-    }
-
-    /// Arc segment centred at (cx, cy), from `start_deg` to `end_deg`
-    /// (canvas coords: y grows downward, so negative angles are "up").
-    #[allow(clippy::too_many_arguments)]
-    fn arc(
-        &mut self,
-        cx: f32,
-        cy: f32,
-        r: f32,
-        thickness: f32,
-        color: Color,
-        start_deg: f32,
-        end_deg: f32,
-    ) {
-        let steps = ((end_deg - start_deg).abs() / 4.0).ceil() as i32;
-        for i in 0..=steps.max(1) {
-            let a =
-                (start_deg + (end_deg - start_deg) * i as f32 / steps.max(1) as f32).to_radians();
-            self.disc(cx + r * a.cos(), cy + r * a.sin(), thickness * 0.5, color);
-        }
-    }
-
-    fn into_image(self) -> Image {
-        Image::new(
-            Extent3d {
-                width: ICON_SIZE,
-                height: ICON_SIZE,
-                depth_or_array_layers: 1,
-            },
-            TextureDimension::D2,
-            self.data,
-            TextureFormat::Rgba8UnormSrgb,
-            RenderAssetUsages::RENDER_WORLD,
-        )
-    }
+    data
 }
 
-/// Cream used for frames, X marks and chevrons.
-const CREAM: Color = Color::srgb(0.92, 0.90, 0.82);
-
-/// Square frame (outer `outer`, inner `inner`) with a filled inner field.
-fn framed_square(field: Color, frame: Color) -> Canvas {
-    let mut c = Canvas::new();
-    c.rect(6, 6, 57, 57, frame);
-    c.rect(11, 11, 52, 52, field);
-    c
-}
-
-/// Friendly squad icon: framed square in the squad's olive tint, a
-/// cream diamond, and a forward chevron at the top (forward) edge.
-fn squad_icon(color: Color) -> Canvas {
-    let mut c = framed_square(color, CREAM);
-    c.diamond(32.0, 36.0, 13.0, 13.0, CREAM);
-    c.disc(32.0, 36.0, 4.0, color);
-    // Chevron pointing forward (top of the buffer = -Z edge).
-    c.segment(32.0, 14.0, 21.0, 25.0, 4.0, Color::srgb(0.25, 0.28, 0.20));
-    c.segment(32.0, 14.0, 43.0, 25.0, 4.0, Color::srgb(0.25, 0.28, 0.20));
-    c
-}
-
-/// Hostile icon: framed square with a white X (hostile symbol).
-fn enemy_icon(field: Color, frame: Color, x_color: Color) -> Canvas {
-    let mut c = framed_square(field, frame);
-    c.segment(15.0, 15.0, 49.0, 49.0, 6.0, x_color);
-    c.segment(49.0, 15.0, 15.0, 49.0, 6.0, x_color);
-    c.disc(32.0, 32.0, 5.0, x_color);
-    c
-}
-
-/// EW hostile icon: maroon square, lavender X, and signal arcs on
-/// the forward (top) side, marking the jammer.
-fn enemy_ew_icon() -> Canvas {
-    let mut c = enemy_icon(
-        Color::srgb(0.30, 0.16, 0.28),
-        Color::srgb(0.42, 0.25, 0.38),
-        Color::srgb(0.85, 0.70, 0.95),
-    );
-    c.arc(
-        32.0,
-        32.0,
-        23.0,
-        3.0,
-        Color::srgb(0.85, 0.70, 0.95),
-        -150.0,
-        -30.0,
-    );
-    c.arc(
-        32.0,
-        32.0,
-        27.0,
-        3.0,
-        Color::srgb(0.85, 0.70, 0.95),
-        -150.0,
-        -30.0,
-    );
-    c
-}
-
-/// HQ icon: NATO star-in-circle (blue ring, cream disc, blue star).
-fn hq_icon() -> Canvas {
-    let mut c = Canvas::new();
-    let blue = Color::srgb(0.30, 0.50, 0.80);
-    c.ring(32.0, 32.0, 27.0, 5.0, blue);
-    c.disc(32.0, 32.0, 22.0, CREAM);
-    for k in 0..5 {
-        let a = (-90.0 + k as f32 * 72.0).to_radians();
-        c.segment(
-            32.0,
-            32.0,
-            32.0 + 16.0 * a.cos(),
-            32.0 + 16.0 * a.sin(),
-            4.5,
-            blue,
-        );
-    }
-    c.disc(32.0, 32.0, 5.0, blue);
-    c
-}
-
-/// Tree icon: green canopy disc with a lighter core and a trunk dot.
-fn tree_icon() -> Canvas {
-    let mut c = Canvas::new();
-    c.ring(32.0, 32.0, 24.0, 2.0, Color::srgb(0.22, 0.36, 0.20));
-    c.disc(32.0, 32.0, 22.0, Color::srgb(0.32, 0.48, 0.30));
-    c.disc(32.0, 32.0, 11.0, Color::srgb(0.45, 0.62, 0.38));
-    c.disc(32.0, 32.0, 4.0, Color::srgb(0.45, 0.35, 0.25));
-    c
-}
-
-/// Hedgerow icon: a dashed green strip along U (local +X), so
-/// stretching the plane stretches the strip; rotate Y by 90° for
-/// north-south hedgerows.
-fn hedgerow_icon() -> Canvas {
-    let mut c = Canvas::new();
-    let dark = Color::srgb(0.35, 0.50, 0.32);
-    let light = Color::srgb(0.48, 0.62, 0.40);
-    let mut x: f32 = 4.0;
-    let mut i = 0;
-    while x < 56.0 {
-        let end = (x + 11.0).min(60.0);
-        c.segment(
-            x,
-            32.0,
-            end,
-            32.0,
-            9.0,
-            if i % 2 == 0 { dark } else { light },
-        );
-        x = end + 5.0;
-        i += 1;
-    }
-    c
-}
-
-fn icon_material(
+fn rgba_to_material(
     images: &mut Assets<Image>,
     materials: &mut Assets<StandardMaterial>,
-    canvas: Canvas,
+    data: Vec<u8>,
 ) -> Handle<StandardMaterial> {
+    let image = Image::new(
+        Extent3d {
+            width: ICON_SIZE,
+            height: ICON_SIZE,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        data,
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::RENDER_WORLD,
+    );
     materials.add(StandardMaterial {
         base_color: Color::WHITE,
-        base_color_texture: Some(images.add(canvas.into_image())),
+        base_color_texture: Some(images.add(image)),
         alpha_mode: AlphaMode::Blend,
-        perceptual_roughness: 1.0,
+        unlit: true,
         ..default()
     })
 }
 
+fn app6e_material(
+    images: &mut Assets<Image>,
+    materials: &mut Assets<StandardMaterial>,
+    font_resolver: &usvg::FontdbResolver,
+    sidc: &str,
+    designation: Option<&str>,
+) -> Handle<StandardMaterial> {
+    let svg = render_app6e_svg(sidc, designation);
+    let data = rasterize_svg(&svg, font_resolver);
+    rgba_to_material(images, materials, data)
+}
+
 /// Build the [`IconSet`] once, at startup, before any spawn system
 /// runs (see the `.chain()` in `GamePlugin`).
-#[allow(clippy::too_many_arguments)]
 pub fn build_icon_set(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
 ) {
+    let font_resolver = usvg::FontdbResolver::system();
     let plane = meshes.add(Plane3d::default());
-    let squad: [Handle<StandardMaterial>; 3] = std::array::from_fn(|i| {
-        icon_material(&mut images, &mut materials, squad_icon(SQUAD_STARTS[i].3))
-    });
-    commands.insert_resource(IconSet {
-        plane,
-        squad,
-        enemy: icon_material(
+    let infantry = [
+        app6e_material(
             &mut images,
             &mut materials,
-            enemy_icon(
-                Color::srgb(0.45, 0.22, 0.20),
-                Color::srgb(0.65, 0.35, 0.32),
-                CREAM,
-            ),
+            &font_resolver,
+            SIDC_INFANTRY,
+            Some("1"),
         ),
-        enemy_ew: icon_material(&mut images, &mut materials, enemy_ew_icon()),
-        hq: icon_material(&mut images, &mut materials, hq_icon()),
-        tree: icon_material(&mut images, &mut materials, tree_icon()),
-        hedgerow: icon_material(&mut images, &mut materials, hedgerow_icon()),
+        app6e_material(
+            &mut images,
+            &mut materials,
+            &font_resolver,
+            SIDC_INFANTRY,
+            Some("2"),
+        ),
+        app6e_material(
+            &mut images,
+            &mut materials,
+            &font_resolver,
+            SIDC_INFANTRY,
+            Some("3"),
+        ),
+    ];
+    commands.insert_resource(IconSet {
+        plane,
+        infantry,
+        mortar: app6e_material(
+            &mut images,
+            &mut materials,
+            &font_resolver,
+            SIDC_MORTAR,
+            None,
+        ),
+        artillery: app6e_material(
+            &mut images,
+            &mut materials,
+            &font_resolver,
+            SIDC_ARTILLERY,
+            None,
+        ),
+        enemy: app6e_material(
+            &mut images,
+            &mut materials,
+            &font_resolver,
+            SIDC_ENEMY,
+            None,
+        ),
+        enemy_ew: app6e_material(
+            &mut images,
+            &mut materials,
+            &font_resolver,
+            SIDC_ENEMY_EW,
+            None,
+        ),
+        hq: app6e_material(&mut images, &mut materials, &font_resolver, SIDC_HQ, None),
     });
 }
 
@@ -359,56 +261,54 @@ mod tests {
     }
 
     #[test]
-    fn icons_have_opaque_pixels_and_transparent_corners() {
-        let icons = [
-            squad_icon(Color::srgb(0.42, 0.48, 0.32)),
-            enemy_icon(
-                Color::srgb(0.45, 0.22, 0.20),
-                Color::srgb(0.65, 0.35, 0.32),
-                CREAM,
-            ),
-            enemy_ew_icon(),
-            hq_icon(),
-            tree_icon(),
-            hedgerow_icon(),
-        ];
-        for canvas in icons {
-            let (opaque, transparent) = opaque_and_transparent(&canvas.data);
-            assert!(opaque, "icon should have opaque pixels");
-            assert!(transparent, "icon should have transparent pixels");
-            // Corners are always transparent (symbols are centred).
-            assert_eq!(canvas.data[3], 0, "top-left corner must be transparent");
+    fn all_app6e_sidcs_are_valid_and_rasterize() {
+        let font_resolver = usvg::FontdbResolver::system();
+        for (sidc, label) in [
+            (SIDC_INFANTRY, Some("1")),
+            (SIDC_MORTAR, None),
+            (SIDC_ARTILLERY, None),
+            (SIDC_HQ, None),
+            (SIDC_ENEMY, None),
+            (SIDC_ENEMY_EW, None),
+        ] {
+            let renderer = Renderer::builder()
+                .standard(Standard::App6EVersion2)
+                .build();
+            let mut builder = renderer.symbol(sidc).strict().size(SYMBOL_SIZE);
+            if let Some(l) = label {
+                builder = builder.text(TextField::UniqueDesignation, l);
+            }
+            let sym = builder.render().expect("SIDC must render in strict mode");
+            assert!(
+                sym.sidc_validity().is_valid(),
+                "SIDC {sidc} must be valid APP-6(E) v2: {:?}",
+                sym.sidc_validity()
+            );
+            let data = rasterize_svg(&sym.to_svg(), &font_resolver);
+            let (opaque, transparent) = opaque_and_transparent(&data);
+            assert!(opaque, "symbol {sidc} should have opaque pixels");
+            assert!(transparent, "symbol {sidc} should have transparent padding");
+            assert_eq!(data[3], 0, "top-left corner must be transparent for {sidc}");
         }
     }
 
     #[test]
-    fn squad_icons_differ_per_squad() {
-        let a = squad_icon(SQUAD_STARTS[0].3);
-        let b = squad_icon(SQUAD_STARTS[1].3);
-        assert_ne!(a.data, b.data);
-    }
-
-    #[test]
-    fn ew_icon_is_distinct_from_plain_enemy() {
-        let plain = enemy_icon(
-            Color::srgb(0.45, 0.22, 0.20),
-            Color::srgb(0.65, 0.35, 0.32),
-            CREAM,
-        );
-        assert_ne!(plain.data, enemy_ew_icon().data);
-    }
-
-    #[test]
-    fn squad_chevron_sits_on_the_forward_edge() {
-        // Row 0 is the forward (-Z) edge; the chevron tip is drawn
-        // near the top centre, so those pixels must be opaque while
-        // the matching rear row stays clear of the chevron.
-        let c = squad_icon(Color::srgb(0.42, 0.48, 0.32));
-        let px = |x: usize, y: usize| ((y * ICON_SIZE as usize) + x) * 4;
-        assert!(c.data[px(31, 14) + 3] > 200, "chevron tip near top centre");
-        // A chevron leg pixel (dark) vs the matching rear pixel
-        // (field olive): the chevron only exists on the forward side.
-        assert!(c.data[px(26, 20)] < 90, "chevron leg is dark");
-        assert!(c.data[px(26, 44)] > 90, "rear side shows only the field");
+    fn unit_and_enemy_symbols_are_distinct() {
+        let font_resolver = usvg::FontdbResolver::system();
+        let inf = rasterize_svg(&render_app6e_svg(SIDC_INFANTRY, None), &font_resolver);
+        let mrt = rasterize_svg(&render_app6e_svg(SIDC_MORTAR, None), &font_resolver);
+        let art = rasterize_svg(&render_app6e_svg(SIDC_ARTILLERY, None), &font_resolver);
+        let ene = rasterize_svg(&render_app6e_svg(SIDC_ENEMY, None), &font_resolver);
+        let ew = rasterize_svg(&render_app6e_svg(SIDC_ENEMY_EW, None), &font_resolver);
+        let hq = rasterize_svg(&render_app6e_svg(SIDC_HQ, None), &font_resolver);
+        let all = [inf, mrt, art, ene, ew, hq];
+        for i in 0..all.len() {
+            for j in (i + 1)..all.len() {
+                assert_ne!(
+                    all[i], all[j],
+                    "symbols {i} and {j} must be visually distinct"
+                );
+            }
+        }
     }
 }

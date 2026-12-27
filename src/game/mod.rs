@@ -52,7 +52,6 @@ impl Plugin for GamePlugin {
                     world::spawn_sun,
                     camera::setup_camera,
                     world::spawn_map,
-                    world::spawn_decorations,
                     world::spawn_squads,
                     enemy::spawn_enemies,
                 )

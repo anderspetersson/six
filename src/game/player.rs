@@ -147,9 +147,10 @@ pub fn handle_input(
     }
 }
 
-/// Move squads toward their ordered destinations, facing travel direction.
-/// Squads halt when an enemy is within fire range so they fight instead of
-/// walking past it. Pauses / speed follow the sim clock.
+/// Move squads toward their ordered destinations, keeping APP-6(E)
+/// symbols upright (north-up). Units halt when they can engage an
+/// enemy so they fire instead of walking past it. Pauses / speed
+/// follow the sim clock.
 pub fn move_squads(
     time: Res<Time>,
     clock: Res<SimClock>,
@@ -164,9 +165,19 @@ pub fn move_squads(
         return;
     }
     let dt = time.delta_secs() * clock.speed;
-    let speed = 6.0 + research.squad_speed_bonus();
-    let range = research.squad_attack_range();
-    for (_, mut squad, mut transform) in squads.iter_mut() {
+    let link_range = research.link_range();
+    let spotter_range = research.squad_attack_range().max(research.sensor_range());
+    let live_enemies: Vec<Vec3> = enemies
+        .iter()
+        .filter(|(e, _)| e.hp > 0)
+        .map(|(_, t)| t.translation)
+        .collect();
+    let sensor_positions: Vec<(Entity, Vec3)> = squads
+        .iter()
+        .filter(|(_, s, _)| s.hp > 0 && s.kind.has_sensors())
+        .map(|(ent, _, t)| (ent, t.translation))
+        .collect();
+    for (ent, mut squad, mut transform) in squads.iter_mut() {
         if squad.hp <= 0 {
             continue;
         }
@@ -182,20 +193,31 @@ pub fn move_squads(
             squad.destination = None;
             continue;
         }
-        // Hold position if an enemy is in range — fire instead of advancing.
-        let in_range = enemies
+        let other_spotters: Vec<Vec3> = sensor_positions
             .iter()
-            .any(|(e, t)| e.hp > 0 && pos.distance(t.translation) <= range);
+            .filter(|(e, _)| *e != ent)
+            .map(|(_, p)| *p)
+            .collect();
+        let range = squad.kind.attack_range(&research);
+        // Hold position if this unit can actually engage a live enemy.
+        let in_range = live_enemies.iter().any(|epos| {
+            super::enemy::can_engage_enemy(
+                squad.kind,
+                pos,
+                *epos,
+                range,
+                spotter_range,
+                &other_spotters,
+                link_range,
+            )
+            .is_some()
+        });
         if in_range {
             continue;
         }
+        let speed = squad.kind.move_speed(&research);
         let new_pos = step_toward_xz(pos, dest, speed * dt);
-        let dir = (new_pos - pos).normalize_or_zero();
         transform.translation = new_pos;
-        if dir != Vec3::ZERO {
-            // Face travel direction: rotate -Z forward onto `dir`.
-            transform.rotation = Quat::from_rotation_y((-dir.x).atan2(-dir.z));
-        }
     }
 }
 

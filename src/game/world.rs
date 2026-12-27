@@ -16,20 +16,100 @@
 use super::terrain::{GroundAnchored, shift};
 use bevy::prelude::*;
 
-/// A friendly squad — an abstracted friendly unit shown as a flat
-/// NATO-style map-symbol icon (issue #12, see `icons`).
-/// Player-controlled: click a squad, then click the ground to move it.
-/// Squads auto-fire at the nearest enemy in range (research sets range/damage).
+/// Friendly unit role (issue #13).
+/// Only `Infantry` carries sensors; `Mortar` and `Artillery` are
+/// indirect-fire units with no sensors and rely on communicating with
+/// a sensor-capable unit that has sensor range to the enemy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnitKind {
+    Infantry,
+    Mortar,
+    Artillery,
+}
+
+impl UnitKind {
+    /// Whether this unit has sensors (can spot enemies directly and
+    /// detect emitters for SIGINT).
+    pub fn has_sensors(self) -> bool {
+        matches!(self, Self::Infantry)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Infantry => "Infantry",
+            Self::Mortar => "Mortar",
+            Self::Artillery => "Artillery",
+        }
+    }
+
+    pub fn max_hp(self) -> i32 {
+        match self {
+            Self::Infantry => 10,
+            Self::Mortar | Self::Artillery => 8,
+        }
+    }
+
+    pub fn attack_range(self, research: &super::research::ResearchState) -> f32 {
+        let bonus = research.squad_attack_range() - 6.0;
+        match self {
+            Self::Infantry => research.squad_attack_range(),
+            Self::Mortar => 28.0 + bonus,
+            Self::Artillery => 55.0 + bonus,
+        }
+    }
+
+    pub fn damage(self, research: &super::research::ResearchState) -> i32 {
+        match self {
+            Self::Infantry => research.squad_damage(),
+            Self::Mortar => research.squad_damage() + 3,
+            Self::Artillery => research.squad_damage() + 6,
+        }
+    }
+
+    pub fn attack_cooldown(self, research: &super::research::ResearchState) -> f32 {
+        let base = research.attack_cooldown();
+        match self {
+            Self::Infantry => base,
+            Self::Mortar => base * 1.5,
+            Self::Artillery => base * 2.2,
+        }
+    }
+
+    pub fn move_speed(self, research: &super::research::ResearchState) -> f32 {
+        let base = 6.0 + research.squad_speed_bonus();
+        match self {
+            Self::Infantry => base,
+            Self::Mortar => base * 0.75,
+            Self::Artillery => base * 0.6,
+        }
+    }
+
+    pub fn icon_scale(self) -> Vec3 {
+        match self {
+            Self::Infantry => Vec3::new(4.0, 1.0, 4.0),
+            Self::Mortar => Vec3::new(4.2, 1.0, 4.2),
+            Self::Artillery => Vec3::new(4.6, 1.0, 4.6),
+        }
+    }
+}
+
+/// A friendly unit — an abstracted friendly element shown as a flat
+/// NATO APP-6(E) map symbol (issues #12, #13, #14, see `icons`).
+/// Player-controlled: click a unit, then click the ground to move it.
+/// Infantry auto-fire when spotting an enemy or receiving a shared
+/// contact; Mortar and Artillery have no sensors and only fire when
+/// communicating with a sensor-capable unit that spots the target.
 #[derive(Component)]
 pub struct Squad {
     pub id: u32,
     pub name: &'static str,
+    pub kind: UnitKind,
     pub hp: i32,
-    /// Fixed squad HP. No research (communications or otherwise) raises it.
+    /// Fixed unit HP. No research (communications or otherwise) raises it.
     pub max_hp: i32,
     /// Ground destination ordered by the player, if any.
     pub destination: Option<Vec3>,
-    /// Seconds until the squad can fire again.
+    /// Seconds until the unit can fire again.
     pub attack_timer: f32,
 }
 
@@ -122,101 +202,56 @@ pub fn spawn_map(
     }
 
     // HQ on the west (NATO) side — the hub the overlay links to, as a
-    // flat NATO star-in-circle icon (issue #12).
+    // flat APP-6(E) Signal Battalion HQ symbol (issues #12, #14).
     commands.spawn((
         GroundAnchored { offset: 0.2 },
         HQNode,
         Name::new("HQ (west)"),
         Transform::from_translation(shift(&world, Vec3::new(HQ_POS.x, 0.0, HQ_POS.z)))
-            .with_scale(Vec3::new(8.0, 1.0, 8.0)),
+            .with_scale(Vec3::new(7.0, 1.0, 7.0)),
         Mesh3d(icons.plane.clone()),
         MeshMaterial3d(icons.hq.clone()),
     ));
 }
 
-/// Decorations riding the streamed terrain: hedgerows and trees, as
-/// flat icons (issue #12) rather than 3D models. Fields, roads, the
-/// Baltic Sea and the Vistula were flat-plane overlays on the old
-/// ground; real terrain replaces them, so only the hedgerows and
-/// trees remain. Deterministic layout, same every run.
-pub fn spawn_decorations(
-    mut commands: Commands,
-    icons: Res<super::icons::IconSet>,
-    world: Res<bevytiles::config::WorldConfig>,
-) {
-    // Hedgerows: flat dashed-strip icons between fields. The icon's
-    // long axis is local +X; north-south hedgerows rotate Y by 90°.
-    for (pos, along_z) in [
-        (Vec3::new(-7.5, 0.0, -7.5), false),
-        (Vec3::new(7.5, 0.0, 7.5), false),
-        (Vec3::new(-7.5, 0.0, 22.5), true),
-        (Vec3::new(22.5, 0.0, -7.5), true),
-        (Vec3::new(-22.5, 0.0, 7.5), true),
-    ] {
-        let mut transform =
-            Transform::from_translation(shift(&world, pos)).with_scale(Vec3::new(12.0, 1.0, 1.6));
-        if along_z {
-            transform.rotation = Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
-        }
-        commands.spawn((
-            GroundAnchored { offset: 0.15 },
-            Name::new("Hedgerow"),
-            transform,
-            Mesh3d(icons.plane.clone()),
-            MeshMaterial3d(icons.hedgerow.clone()),
-        ));
-    }
-    // Trees: flat canopy icons, anchored to the terrain.
-    for (x, z) in [
-        (-30.0, -25.0),
-        (-24.0, 12.0),
-        (-12.0, -28.0),
-        (4.0, -30.0),
-        (20.0, -25.0),
-        (30.0, -12.0),
-        (28.0, 14.0),
-        (18.0, 28.0),
-        (-4.0, 30.0),
-        (-28.0, 28.0),
-        (-32.0, 2.0),
-        (32.0, 4.0),
-    ] {
-        commands.spawn((
-            GroundAnchored { offset: 0.15 },
-            Name::new("Tree"),
-            Transform::from_translation(shift(&world, Vec3::new(x, 0.0, z)))
-                .with_scale(Vec3::new(3.2, 1.0, 3.2)),
-            Mesh3d(icons.plane.clone()),
-            MeshMaterial3d(icons.tree.clone()),
-        ));
-    }
-}
-
-/// Starting positions of the three friendly squads, all west of the
-/// front line (NATO side), facing the enemy entry from the east.
-/// The color is the squad's icon tint (see `icons`).
-pub const SQUAD_STARTS: [(u32, &str, Vec3, Color); 3] = [
+/// Starting positions of friendly units, all west of the front line
+/// (NATO side): three mechanized infantry squads (with sensors), one
+/// mortar section (no sensors, long range, high damage), and one
+/// field artillery platoon (no sensors, very long range, very high damage).
+pub const SQUAD_STARTS: [(u32, &str, UnitKind, Vec3); 5] = [
     (
         1,
         "1st Squad",
+        UnitKind::Infantry,
         Vec3::new(-20.0, 0.0, 6.0),
-        Color::srgb(0.42, 0.48, 0.32),
     ),
     (
         2,
         "2nd Squad",
+        UnitKind::Infantry,
         Vec3::new(-12.0, 0.0, -4.0),
-        Color::srgb(0.47, 0.52, 0.35),
     ),
     (
         3,
         "3rd Squad",
+        UnitKind::Infantry,
         Vec3::new(12.0, 0.0, 8.0),
-        Color::srgb(0.38, 0.44, 0.30),
+    ),
+    (
+        4,
+        "1st Mortar",
+        UnitKind::Mortar,
+        Vec3::new(0.0, 0.0, -10.0),
+    ),
+    (
+        5,
+        "1st Artillery",
+        UnitKind::Artillery,
+        Vec3::new(-18.0, 0.0, -14.0),
     ),
 ];
 
-/// Three friendly squads as flat map-symbol icons (GDD §6 M0: 2–3 squads).
+/// Friendly units as flat APP-6(E) map symbols (infantry, mortar, artillery).
 pub fn spawn_squads(
     mut commands: Commands,
     icons: Res<super::icons::IconSet>,
@@ -225,27 +260,29 @@ pub fn spawn_squads(
     spawn_squads_inner(&mut commands, &icons, &world);
 }
 
-/// Reference-based version so `restart_mission` can respawn squads.
+/// Reference-based version so `restart_mission` can respawn friendly units.
 pub fn spawn_squads_inner(
     commands: &mut Commands,
     icons: &super::icons::IconSet,
     world: &bevytiles::config::WorldConfig,
 ) {
-    for (id, name, pos, _) in SQUAD_STARTS {
+    for (id, name, kind, pos) in SQUAD_STARTS {
+        let hp = kind.max_hp();
         commands.spawn((
             GroundAnchored { offset: 0.2 },
             Squad {
                 id,
                 name,
-                hp: 10,
-                max_hp: 10,
+                kind,
+                hp,
+                max_hp: hp,
                 destination: None,
                 attack_timer: 0.0,
             },
             Name::new(name),
-            Transform::from_translation(shift(world, pos)).with_scale(Vec3::new(3.6, 1.0, 3.6)),
+            Transform::from_translation(shift(world, pos)).with_scale(kind.icon_scale()),
             Mesh3d(icons.plane.clone()),
-            MeshMaterial3d(icons.squad_for(id)),
+            MeshMaterial3d(icons.unit_for(kind, id)),
         ));
     }
 }
@@ -270,11 +307,25 @@ mod tests {
     #[test]
     fn hq_and_squads_start_west_of_the_front_line() {
         assert!(nato_side(HQ_POS.x));
-        for (_, _, pos, _) in SQUAD_STARTS {
+        for (_, _, _, pos) in SQUAD_STARTS {
             assert!(
                 nato_side(pos.x),
                 "squad start {pos:?} must be west of the front line"
             );
         }
+    }
+
+    #[test]
+    fn artillery_and_mortar_have_no_sensors_and_longer_heavier_fire() {
+        let r = super::super::research::ResearchState::default();
+        assert!(UnitKind::Infantry.has_sensors());
+        assert!(!UnitKind::Mortar.has_sensors());
+        assert!(!UnitKind::Artillery.has_sensors());
+
+        assert!(UnitKind::Artillery.attack_range(&r) > UnitKind::Mortar.attack_range(&r));
+        assert!(UnitKind::Mortar.attack_range(&r) > UnitKind::Infantry.attack_range(&r));
+
+        assert!(UnitKind::Artillery.damage(&r) > UnitKind::Mortar.damage(&r));
+        assert!(UnitKind::Mortar.damage(&r) > UnitKind::Infantry.damage(&r));
     }
 }
