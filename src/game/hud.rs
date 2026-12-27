@@ -10,7 +10,7 @@ use bevy_egui::{EguiContexts, egui, egui::UiBuilder};
 use super::enemy::{Enemy, FINAL_WAVE, WaveState};
 use super::research::{self, ResearchState};
 use super::sigint::{SigintState, detect_emitters};
-use super::world::{FRONT_LINE_X, HQ_POS, HQNode, MAP_FEATURES, Squad};
+use super::world::{FRONT_LINE_X, HQ_POS, HQNode, Squad};
 use super::{EventLog, MissionState, MissionStatus, RestartRequested, SimClock, TICK_HZ};
 
 #[allow(clippy::too_many_arguments)]
@@ -174,24 +174,13 @@ pub fn hud(
         // info only. XP is shown on the top-bar Research button.
         ui.separator();
         ui.heading("Map — NATO eastern flank");
+        // Named places (Warsaw, Gdansk, ...) come from the streamed
+        // background map itself, so there is no MapFeature list here
+        // anymore (issue #12).
         ui.monospace(format!(
             "Front line at x {:.0} · HQ west at ({:.0}, {:.0}) · waves enter from the east",
             FRONT_LINE_X, HQ_POS.x, HQ_POS.z
         ));
-        for feature in MAP_FEATURES {
-            let side = if feature.pos.x < FRONT_LINE_X {
-                "NATO"
-            } else {
-                "east of front line"
-            };
-            ui.monospace(format!(
-                "{} ({}) — x {:.0}, z {:.0}",
-                feature.name,
-                side,
-                feature.pos.x,
-                feature.pos.z
-            ));
-        }
         ui.separator();
         ui.heading(format!("HQ ({})", hqs.iter().count()));
         for _hq in &hqs {

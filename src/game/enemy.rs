@@ -35,7 +35,8 @@ pub const FINAL_WAVE: u32 = 3;
 /// Radius of an EW unit's jamming field.
 pub const JAM_RADIUS: f32 = 9.0;
 
-/// A hostile unit — blocky red counter. EW units project a jamming field.
+/// A hostile unit — a flat red X map-symbol icon (issue #12).
+/// EW units project a jamming field and get the maroon/arcs variant.
 #[derive(Component)]
 pub struct Enemy {
     pub hp: i32,
@@ -79,66 +80,38 @@ impl Default for WaveState {
 
 pub const WAVE_COOLDOWN: f32 = 8.0;
 
-#[allow(clippy::too_many_arguments)] // Spawn helper: one param per spawn input.
 fn spawn_one(
     commands: &mut Commands,
-    meshes: &mut Assets<Mesh>,
-    materials: &mut Assets<StandardMaterial>,
+    icons: &super::icons::IconSet,
     world: &bevytiles::config::WorldConfig,
     pos: Vec3,
     wave: u32,
     idx: usize,
     ew: bool,
 ) {
-    let enemy_color = if ew {
-        Color::srgb(0.42, 0.25, 0.38) // dark maroon for EW units
-    } else {
-        Color::srgb(0.65, 0.35, 0.32) // rust red
-    };
-    let top_color = if ew {
-        Color::srgb(0.34, 0.20, 0.30)
-    } else {
-        Color::srgb(0.55, 0.28, 0.25)
-    };
     let hp = wave_hp(wave);
-
-    let body = commands
-        .spawn((
-            GroundAnchored { offset: 0.35 },
-            Enemy {
-                hp,
-                max_hp: hp,
-                attack_range: 5.0,
-                attack_damage: wave_damage(wave),
-                move_speed: wave_speed(wave),
-                attack_cooldown: 1.6,
-                attack_timer: 0.0,
-                ew,
-                wave,
-            },
-            Name::new(format!("Enemy W{} {}", wave, idx + 1)),
-            Transform::from_translation(shift(world, pos) + Vec3::Y * 0.35),
-            Mesh3d(meshes.add(Cuboid::new(1.4, 0.7, 2.2))),
-            MeshMaterial3d(materials.add(StandardMaterial {
-                base_color: enemy_color,
-                perceptual_roughness: 1.0,
-                ..default()
-            })),
-        ))
-        .id();
-
-    commands.entity(body).with_children(|parent| {
-        parent.spawn((
-            Name::new("enemy_top"),
-            Transform::from_xyz(0.0, 0.55, -0.15),
-            Mesh3d(meshes.add(Cuboid::new(0.9, 0.4, 1.0))),
-            MeshMaterial3d(materials.add(StandardMaterial {
-                base_color: top_color,
-                perceptual_roughness: 1.0,
-                ..default()
-            })),
-        ));
-    });
+    commands.spawn((
+        GroundAnchored { offset: 0.2 },
+        Enemy {
+            hp,
+            max_hp: hp,
+            attack_range: 5.0,
+            attack_damage: wave_damage(wave),
+            move_speed: wave_speed(wave),
+            attack_cooldown: 1.6,
+            attack_timer: 0.0,
+            ew,
+            wave,
+        },
+        Name::new(format!("Enemy W{} {}", wave, idx + 1)),
+        Transform::from_translation(shift(world, pos)).with_scale(Vec3::new(3.4, 1.0, 3.4)),
+        Mesh3d(icons.plane.clone()),
+        MeshMaterial3d(if ew {
+            icons.enemy_ew.clone()
+        } else {
+            icons.enemy.clone()
+        }),
+    ));
 }
 
 /// Spawn position of the `i`-th enemy of a wave of `n` enemies: a
@@ -157,8 +130,7 @@ pub fn enemy_spawn_position(i: usize, n: usize) -> Vec3 {
 /// Spawn the given wave along the east edge (hostile side).
 pub fn spawn_wave(
     commands: &mut Commands,
-    meshes: &mut Assets<Mesh>,
-    materials: &mut Assets<StandardMaterial>,
+    icons: &super::icons::IconSet,
     world: &bevytiles::config::WorldConfig,
     wave: u32,
 ) {
@@ -167,8 +139,7 @@ pub fn spawn_wave(
         let ew = wave >= 2 && i % 3 == 2; // every third unit is EW from wave 2
         spawn_one(
             commands,
-            meshes,
-            materials,
+            icons,
             world,
             enemy_spawn_position(i, n),
             wave,
@@ -180,11 +151,10 @@ pub fn spawn_wave(
 
 pub fn spawn_enemies(
     mut commands: Commands,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    icons: Res<super::icons::IconSet>,
     world: Res<bevytiles::config::WorldConfig>,
 ) {
-    spawn_wave(&mut commands, &mut meshes, &mut materials, &world, 1);
+    spawn_wave(&mut commands, &icons, &world, 1);
 }
 
 /// Spawn the next wave after the cooldown, or do nothing.
@@ -196,8 +166,7 @@ pub fn manage_waves(
     mut log: ResMut<super::EventLog>,
     mut wave: ResMut<WaveState>,
     enemies: Query<&Enemy>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    icons: Res<super::icons::IconSet>,
     world: Res<bevytiles::config::WorldConfig>,
 ) {
     if !clock.running {
@@ -222,13 +191,7 @@ pub fn manage_waves(
     if wave.cooldown <= 0.0 {
         wave.wave += 1;
         wave.phase = WavePhase::Active;
-        spawn_wave(
-            &mut commands,
-            &mut meshes,
-            &mut materials,
-            &world,
-            wave.wave,
-        );
+        spawn_wave(&mut commands, &icons, &world, wave.wave);
         log.push(format!(
             "⚠ Wave {} incoming from the east ({} enemies{})",
             wave.wave,

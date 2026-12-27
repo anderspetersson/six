@@ -6,6 +6,7 @@ pub mod camera;
 pub mod effects;
 pub mod enemy;
 pub mod hud;
+pub mod icons;
 pub mod overlay;
 pub mod player;
 pub mod research;
@@ -44,6 +45,9 @@ impl Plugin for GamePlugin {
             .add_systems(
                 Startup,
                 (
+                    // Icons are built first: every spawn below reads
+                    // the IconSet resource, so the chain guarantees order.
+                    icons::build_icon_set,
                     world::setup_lighting,
                     world::spawn_sun,
                     camera::setup_camera,
@@ -51,7 +55,8 @@ impl Plugin for GamePlugin {
                     world::spawn_decorations,
                     world::spawn_squads,
                     enemy::spawn_enemies,
-                ),
+                )
+                    .chain(),
             )
             .add_systems(
                 Update,
@@ -178,15 +183,15 @@ fn restart_mission(
     mut player: ResMut<player::PlayerState>,
     mut sigint: ResMut<sigint::SigintState>,
     mut log: ResMut<EventLog>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    icons: Res<icons::IconSet>,
     world: Res<bevytiles::config::WorldConfig>,
     squads: Query<Entity, With<world::Squad>>,
     enemies: Query<Entity, With<enemy::Enemy>>,
     effects: Query<Entity, With<effects::Effect>>,
     // Overlay markers are rebuilt (despawned) every frame by
     // `overlay::update_comms_overlay`, so they need no cleanup here.
-    // (Bevy caps system parameters at 16 — `world` is the 16th.)
+    // (Icons are cached in `IconSet` at startup, so respawning needs
+    // no asset parameters — this stays within Bevy's 16-param cap.)
 ) {
     if !keyboard.just_pressed(KeyCode::KeyR) && !requested.0 {
         return;
@@ -209,8 +214,8 @@ fn restart_mission(
     for ent in effects.iter() {
         commands.entity(ent).despawn();
     }
-    world::spawn_squads_inner(&mut commands, &mut meshes, &mut materials, &world);
-    enemy::spawn_wave(&mut commands, &mut meshes, &mut materials, &world, 1);
+    world::spawn_squads_inner(&mut commands, &icons, &world);
+    enemy::spawn_wave(&mut commands, &icons, &world, 1);
 }
 
 fn check_mission_status(
