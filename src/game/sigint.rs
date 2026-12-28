@@ -99,47 +99,17 @@ pub fn toggle_sigint_view(keyboard: Res<ButtonInput<KeyCode>>, mut state: ResMut
     }
 }
 
-#[derive(Component)]
-pub struct SigintMarker;
-
-fn spawn_fan_line(
-    commands: &mut Commands,
-    meshes: &mut Assets<Mesh>,
-    materials: &mut Assets<StandardMaterial>,
-    a: Vec3,
-    b: Vec3,
-    color: Color,
-    pulse: f32,
-) {
-    let mid = (a + b) * 0.5 + Vec3::Y * 0.25;
-    let dir = (b - a).normalize_or_zero();
-    let len = a.distance(b);
-    let thickness = 0.10 + 0.03 * pulse;
-    commands.spawn((
-        SigintMarker,
-        Transform::from_translation(mid)
-            .with_rotation(Quat::from_rotation_arc(Vec3::Z, dir))
-            .with_scale(Vec3::new(thickness, thickness, len)),
-        Mesh3d(meshes.add(Cuboid::new(1.0, 1.0, 1.0))),
-        MeshMaterial3d(materials.add(StandardMaterial {
-            base_color: color,
-            emissive: color.into(),
-            perceptual_roughness: 0.4,
-            ..default()
-        })),
-    ));
-    commands.spawn((
-        SigintMarker,
-        Transform::from_translation(mid + Vec3::Y * 0.3)
-            .with_scale(Vec3::splat(0.35 + 0.1 * pulse)),
-        Mesh3d(meshes.add(Sphere::new(1.0))),
-        MeshMaterial3d(materials.add(StandardMaterial {
-            base_color: color,
-            emissive: color.into(),
-            perceptual_roughness: 0.4,
-            ..default()
-        })),
-    ));
+fn draw_fan_line(gizmos: &mut Gizmos, a: Vec3, b: Vec3, color: Color, pulse: f32) {
+    let lift = Vec3::Y * 0.25;
+    let start = a + lift;
+    let end = b + lift;
+    let mid = (start + end) * 0.5;
+    gizmos.line(start, end, color);
+    gizmos.sphere(
+        Isometry3d::from_translation(mid + Vec3::Y * 0.3),
+        0.35 + 0.1 * pulse,
+        color,
+    );
 }
 
 fn emitter_color(is_jammer: bool) -> Color {
@@ -151,24 +121,18 @@ fn emitter_color(is_jammer: bool) -> Color {
 }
 
 /// Purple fan lines from every live squad to every emitter within sensor
-/// range, plus one purple ring per detected emitter. Only while the
-/// SIGINT view is open and EW Sensors are researched. Rebuilt each frame,
-/// like the comms overlay.
+/// range, plus one purple ring per detected emitter. Drawn with `Gizmos`
+/// (no entity or asset churn) only while the SIGINT view is open and
+/// EW Sensors are researched.
 #[allow(clippy::too_many_arguments)]
 pub fn update_sigint_overlay(
-    mut commands: Commands,
+    mut gizmos: Gizmos,
     time: Res<Time>,
     state: Res<SigintState>,
     research: Res<ResearchState>,
-    markers: Query<Entity, With<SigintMarker>>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
     squads: Query<(&Squad, &Transform)>,
     enemies: Query<(&Enemy, &Transform)>,
 ) {
-    for ent in &markers {
-        commands.entity(ent).despawn();
-    }
     if !state.open {
         return;
     }
@@ -190,10 +154,8 @@ pub fn update_sigint_overlay(
     for squad_pos in &squad_positions {
         for (enemy_pos, is_jammer) in &live_enemies {
             if squad_pos.distance(*enemy_pos) <= sensor_range {
-                spawn_fan_line(
-                    &mut commands,
-                    &mut meshes,
-                    &mut materials,
+                draw_fan_line(
+                    &mut gizmos,
                     *squad_pos,
                     *enemy_pos,
                     emitter_color(*is_jammer),
@@ -207,18 +169,11 @@ pub fn update_sigint_overlay(
             .iter()
             .any(|sp| sp.distance(*enemy_pos) <= sensor_range)
         {
-            let ring_col = emitter_color(*is_jammer);
-            commands.spawn((
-                SigintMarker,
-                Transform::from_translation(*enemy_pos + Vec3::Y * 1.15),
-                Mesh3d(meshes.add(Torus::new(1.6, 0.12))),
-                MeshMaterial3d(materials.add(StandardMaterial {
-                    base_color: ring_col,
-                    emissive: ring_col.into(),
-                    perceptual_roughness: 0.4,
-                    ..default()
-                })),
-            ));
+            let ring_iso = Isometry3d::new(
+                *enemy_pos + Vec3::Y * 0.25,
+                Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2),
+            );
+            gizmos.circle(ring_iso, 1.6, emitter_color(*is_jammer));
         }
     }
 }

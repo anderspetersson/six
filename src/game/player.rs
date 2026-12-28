@@ -2,8 +2,8 @@
 //! Selection uses a camera ray (viewport_to_world) against the y=0 plane,
 //! so clicks land where the player points even at an angle.
 
-use super::SimClock;
 use super::research::ResearchState;
+use super::TICK_HZ;
 use super::terrain::{FALLBACK_GROUND_Y, ground_y};
 use super::world::{MAP_EXTENT, Squad};
 use bevy::prelude::*;
@@ -81,6 +81,7 @@ fn ground_point(
 #[allow(clippy::too_many_arguments)] // Bevy system: many system parameters.
 pub fn handle_input(
     mut player: ResMut<PlayerState>,
+    mut restart_writer: MessageWriter<super::RestartMission>,
     research: Res<ResearchState>,
     egui_wants: Option<Res<bevy_egui::input::EguiWantsInput>>,
     mouse: Res<ButtonInput<MouseButton>>,
@@ -94,6 +95,10 @@ pub fn handle_input(
 ) {
     if keyboard.just_pressed(KeyCode::Escape) || mouse.just_pressed(MouseButton::Right) {
         player.selected = None;
+        return;
+    }
+    if keyboard.just_pressed(KeyCode::KeyR) {
+        restart_writer.write(super::RestartMission);
         return;
     }
     // While the research-tree modal is open, or while the pointer is
@@ -155,11 +160,9 @@ pub fn handle_input(
 
 /// Move squads toward their ordered destinations, keeping APP-6(E)
 /// symbols upright (north-up). Units halt when they can engage an
-/// enemy so they fire instead of walking past it. Pauses / speed
-/// follow the sim clock.
+/// enemy so they fire instead of walking past it. Runs once per
+/// `FixedUpdate` step, so movement uses the fixed timestep.
 pub fn move_squads(
-    time: Res<Time>,
-    clock: Res<SimClock>,
     research: Res<ResearchState>,
     // Without<> makes the two queries archetype-disjoint (Enemy vs Squad),
     // so reading Transform for enemies and writing Transform for squads
@@ -167,10 +170,7 @@ pub fn move_squads(
     mut squads: Query<(Entity, &mut Squad, &mut Transform), Without<super::enemy::Enemy>>,
     enemies: Query<(&super::enemy::Enemy, &Transform), Without<Squad>>,
 ) {
-    if !clock.running {
-        return;
-    }
-    let dt = time.delta_secs() * clock.speed;
+    let dt = 1.0 / TICK_HZ as f32;
     let link_range = research.link_range();
     let spotter_range = research.squad_attack_range().max(research.sensor_range());
     let live_enemies: Vec<Vec3> = enemies

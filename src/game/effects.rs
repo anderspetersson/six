@@ -1,7 +1,8 @@
 //! Transient combat feedback: expanding rings on kills/hits and short
-//! tracer lines when a squad fires. Effects freeze with the sim clock.
+//! tracer lines when a squad fires. Effects age in `FixedUpdate`, so
+//! they freeze when `Time<Virtual>` is paused.
 
-use super::SimClock;
+use super::TICK_HZ;
 use bevy::prelude::*;
 
 #[derive(Component)]
@@ -12,12 +13,49 @@ pub struct Effect {
     pub base_scale: Vec3,
 }
 
+/// Shared meshes and materials for combat effects, built once at startup
+/// so shots and kills never allocate GPU assets per event.
+#[derive(Resource)]
+pub struct EffectAssets {
+    pub unit_cuboid: Handle<Mesh>,
+    pub burst_torus: Handle<Mesh>,
+    pub tracer_infantry: Handle<StandardMaterial>,
+    pub tracer_mortar: Handle<StandardMaterial>,
+    pub tracer_artillery: Handle<StandardMaterial>,
+    pub burst_enemy: Handle<StandardMaterial>,
+    pub burst_squad: Handle<StandardMaterial>,
+}
+
+fn emissive_material(materials: &mut Assets<StandardMaterial>, color: Color) -> Handle<StandardMaterial> {
+    materials.add(StandardMaterial {
+        base_color: color,
+        emissive: color.into(),
+        perceptual_roughness: 0.4,
+        ..default()
+    })
+}
+
+pub fn build_effect_assets(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    commands.insert_resource(EffectAssets {
+        unit_cuboid: meshes.add(Cuboid::new(1.0, 1.0, 1.0)),
+        burst_torus: meshes.add(Torus::new(1.2, 0.18)),
+        tracer_infantry: emissive_material(&mut materials, Color::srgb(0.95, 0.85, 0.45)),
+        tracer_mortar: emissive_material(&mut materials, Color::srgb(0.95, 0.65, 0.25)),
+        tracer_artillery: emissive_material(&mut materials, Color::srgb(1.0, 0.92, 0.72)),
+        burst_enemy: emissive_material(&mut materials, Color::srgb(0.95, 0.45, 0.35)),
+        burst_squad: emissive_material(&mut materials, Color::srgb(0.95, 0.65, 0.35)),
+    });
+}
+
 pub fn spawn_burst(
     commands: &mut Commands,
-    meshes: &mut Assets<Mesh>,
-    materials: &mut Assets<StandardMaterial>,
+    assets: &EffectAssets,
     pos: Vec3,
-    color: Color,
+    material: Handle<StandardMaterial>,
 ) {
     commands.spawn((
         Effect {
@@ -28,24 +66,18 @@ pub fn spawn_burst(
         },
         Transform::from_translation(pos + Vec3::Y * 0.6)
             .with_rotation(Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2)),
-        Mesh3d(meshes.add(Torus::new(1.2, 0.18))),
-        MeshMaterial3d(materials.add(StandardMaterial {
-            base_color: color,
-            emissive: color.into(),
-            perceptual_roughness: 0.4,
-            ..default()
-        })),
+        Mesh3d(assets.burst_torus.clone()),
+        MeshMaterial3d(material),
     ));
 }
 
 /// A brief line from `a` to `b` (a shot tracer).
 pub fn spawn_tracer(
     commands: &mut Commands,
-    meshes: &mut Assets<Mesh>,
-    materials: &mut Assets<StandardMaterial>,
+    assets: &EffectAssets,
     a: Vec3,
     b: Vec3,
-    color: Color,
+    material: Handle<StandardMaterial>,
 ) {
     let mid = (a + b) * 0.5 + Vec3::Y * 0.5;
     let dir = (b - a).normalize_or_zero();
@@ -58,26 +90,17 @@ pub fn spawn_tracer(
             base_scale: Vec3::new(0.08, 0.08, len),
         },
         Transform::from_translation(mid).with_rotation(Quat::from_rotation_arc(Vec3::Z, dir)),
-        Mesh3d(meshes.add(Cuboid::new(1.0, 1.0, 1.0))),
-        MeshMaterial3d(materials.add(StandardMaterial {
-            base_color: color,
-            emissive: color.into(),
-            perceptual_roughness: 0.4,
-            ..default()
-        })),
+        Mesh3d(assets.unit_cuboid.clone()),
+        MeshMaterial3d(material),
     ));
 }
 
 pub fn update_effects(
     mut commands: Commands,
-    time: Res<Time>,
-    clock: Res<SimClock>,
     mut effects: Query<(Entity, &mut Effect, &mut Transform)>,
 ) {
-    if !clock.running {
-        return;
-    }
-    let dt = time.delta_secs() * clock.speed;
+    // Fixed timestep: one age step per `FixedUpdate` run.
+    let dt = 1.0 / TICK_HZ as f32;
     for (ent, mut effect, mut transform) in effects.iter_mut() {
         effect.age += dt;
         if effect.age >= effect.lifetime {

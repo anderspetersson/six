@@ -6,6 +6,7 @@
 
 use super::research::ResearchState;
 use super::terrain::{GroundAnchored, shift};
+use super::TICK_HZ;
 use super::world::{MAP_EXTENT, Squad, UnitKind};
 use bevy::prelude::*;
 
@@ -161,21 +162,18 @@ pub fn spawn_enemies(
     spawn_wave(&mut commands, &icons, &world, 1);
 }
 
-/// Spawn the next wave after the cooldown, or do nothing.
+/// Spawn the next wave after the cooldown, or do nothing. Runs once per
+/// `FixedUpdate` step, so the cooldown is decremented by the fixed timestep
+/// instead of wall-clock time.
 #[allow(clippy::too_many_arguments)]
 pub fn manage_waves(
     mut commands: Commands,
-    time: Res<Time>,
-    clock: Res<super::SimClock>,
     mut log: ResMut<super::EventLog>,
     mut wave: ResMut<WaveState>,
     enemies: Query<&Enemy>,
     icons: Res<super::icons::IconSet>,
     world: Res<bevytiles::config::WorldConfig>,
 ) {
-    if !clock.running {
-        return;
-    }
     if wave.phase == WavePhase::Active {
         let alive = enemies.iter().filter(|e| e.hp > 0).count();
         if alive == 0 && wave.wave < FINAL_WAVE {
@@ -191,7 +189,7 @@ pub fn manage_waves(
     if wave.cooldown == f32::MAX {
         return;
     } // final wave cleared
-    wave.cooldown -= time.delta_secs() * clock.speed;
+    wave.cooldown -= (1.0 / TICK_HZ) as f32;
     if wave.cooldown <= 0.0 {
         wave.wave += 1;
         wave.phase = WavePhase::Active;
@@ -213,8 +211,6 @@ pub fn manage_waves(
 /// don't stack), face their target, and are despawned when dead.
 pub fn enemy_ai(
     mut commands: Commands,
-    time: Res<Time>,
-    clock: Res<super::SimClock>,
     // Without<> makes the two queries archetype-disjoint (Enemy vs Squad),
     // so reading Transform for squads and writing Transform for enemies
     // in one system no longer conflicts (B0001).
@@ -222,10 +218,8 @@ pub fn enemy_ai(
     squads: Query<(&Squad, &Transform), Without<Enemy>>,
     world: Res<bevytiles::config::WorldConfig>,
 ) {
-    if !clock.running {
-        return;
-    }
-    let dt = time.delta_secs() * clock.speed;
+    // Fixed timestep: one step of movement per `FixedUpdate` run.
+    let dt = 1.0 / TICK_HZ as f32;
     let targets: Vec<Vec3> = squads
         .iter()
         .filter(|(s, _)| s.hp > 0)
@@ -385,20 +379,15 @@ pub fn can_engage_enemy(
 #[allow(clippy::too_many_arguments)]
 pub fn resolve_combat(
     mut commands: Commands,
-    time: Res<Time>,
-    clock: Res<super::SimClock>,
     mut mission: ResMut<super::MissionState>,
     mut log: ResMut<super::EventLog>,
     mut research: ResMut<ResearchState>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    effect_assets: Res<super::effects::EffectAssets>,
     mut enemies: Query<(Entity, &mut Enemy, &Transform)>,
     mut squads: Query<(Entity, &mut Squad, &Transform)>,
 ) {
-    if !clock.running {
-        return;
-    }
-    let dt = time.delta_secs() * clock.speed;
+    // Fixed timestep: one damage/cooldown tick per `FixedUpdate` run.
+    let dt = 1.0 / TICK_HZ as f32;
     let link_range = research.link_range();
     let spotter_range = research.squad_attack_range().max(research.sensor_range());
     let enemy_info: Vec<(Vec3, bool)> = enemies
@@ -469,28 +458,20 @@ pub fn resolve_combat(
         };
         enemy.hp -= dmg;
         squad.attack_timer = squad.kind.attack_cooldown(&research);
-        let tracer_color = match squad.kind {
-            UnitKind::Infantry => Color::srgb(0.95, 0.85, 0.45),
-            UnitKind::Mortar => Color::srgb(0.95, 0.65, 0.25),
-            UnitKind::Artillery => Color::srgb(1.0, 0.92, 0.72),
+        let tracer_mat = match squad.kind {
+            UnitKind::Infantry => effect_assets.tracer_infantry.clone(),
+            UnitKind::Mortar => effect_assets.tracer_mortar.clone(),
+            UnitKind::Artillery => effect_assets.tracer_artillery.clone(),
         };
-        super::effects::spawn_tracer(
-            &mut commands,
-            &mut meshes,
-            &mut materials,
-            sq_pos,
-            et.translation,
-            tracer_color,
-        );
+        super::effects::spawn_tracer(&mut commands, &effect_assets, sq_pos, et.translation, tracer_mat);
         if enemy.hp <= 0 {
             research.grant_xp(super::research::XP_PER_KILL);
             mission.kills += 1;
             super::effects::spawn_burst(
                 &mut commands,
-                &mut meshes,
-                &mut materials,
+                &effect_assets,
                 et.translation,
-                Color::srgb(0.95, 0.45, 0.35),
+                effect_assets.burst_enemy.clone(),
             );
             log.push(format!(
                 "{} destroyed an enemy (+{} XP)",
@@ -531,10 +512,9 @@ pub fn resolve_combat(
             enemy.attack_timer = enemy.attack_cooldown;
             super::effects::spawn_burst(
                 &mut commands,
-                &mut meshes,
-                &mut materials,
+                &effect_assets,
                 st.translation,
-                Color::srgb(0.95, 0.65, 0.35),
+                effect_assets.burst_squad.clone(),
             );
             if was_alive && squad.hp == 0 {
                 log.push(format!("✖ {} lost", squad.name));

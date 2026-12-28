@@ -24,15 +24,16 @@ use super::research::{self, ResearchState};
 use super::sigint::{SigintState, detect_emitters};
 use super::theme::{self, *};
 use super::world::{FRONT_LINE_X, HQ_POS, HQNode, Squad, UnitKind};
-use super::{EventLog, MissionState, MissionStatus, RestartRequested, SimClock, TICK_HZ};
+use super::{EventLog, MissionState, MissionStatus, RestartMission, SimClock};
 
 #[allow(clippy::too_many_arguments)]
 pub fn hud(
     mut contexts: EguiContexts,
-    mut clock: ResMut<SimClock>,
+    clock: Res<SimClock>,
     mission: Res<MissionState>,
     log: Res<EventLog>,
-    mut restart: ResMut<RestartRequested>,
+    mut time: ResMut<Time<Virtual>>,
+    mut restart_writer: MessageWriter<RestartMission>,
     mut player: ResMut<PlayerState>,
     mut sigint: ResMut<SigintState>,
     squads: Query<(Entity, &Squad, &Transform)>,
@@ -40,6 +41,7 @@ pub fn hud(
     hqs: Query<&HQNode>,
     wave: Res<WaveState>,
     mut research: ResMut<ResearchState>,
+    status: Res<State<MissionStatus>>,
     world: Res<bevytiles::config::WorldConfig>,
 ) {
     let Ok(ctx) = contexts.ctx_mut() else {
@@ -56,12 +58,14 @@ pub fn hud(
 
     draw_top_bar(
         &mut ui,
-        &mut clock,
+        &mut time,
+        &clock,
         &mission,
         &wave,
         &mut sigint,
         &mut research,
-        &mut restart,
+        &mut restart_writer,
+        &status,
     );
 
     draw_side_panel(
@@ -121,19 +125,21 @@ pub fn hud(
     }
 
     // Mission outcome overlay.
-    if mission.status != MissionStatus::InProgress {
-        draw_outcome_modal(ctx, &ui, &mission, &research, &mut restart);
+    if *status.get() != MissionStatus::InProgress {
+        draw_outcome_modal(ctx, &ui, &mission, &research, &status, &mut restart_writer);
     }
 }
 
 fn draw_top_bar(
     ui: &mut egui::Ui,
-    clock: &mut SimClock,
+    time: &mut Time<Virtual>,
+    clock: &SimClock,
     mission: &MissionState,
     wave: &WaveState,
     sigint: &mut SigintState,
     research: &mut ResearchState,
-    restart: &mut RestartRequested,
+    restart_writer: &mut MessageWriter<RestartMission>,
+    status: &State<MissionStatus>,
 ) {
     egui::Panel::top("top_bar")
         .show_separator_line(false)
@@ -166,17 +172,19 @@ fn draw_top_bar(
 
                 theme::toolbar_divider(ui, 24.0);
 
-                // Mission clock & tick.
-                let secs = clock.tick as f64 / TICK_HZ;
+                // Mission clock: `Time<Virtual>` elapsed (pause/speed live
+                // there), plus the fixed-step tick count.
+                let secs = time.elapsed().as_secs_f64();
+                let running = !time.is_paused();
                 let (dot_rect, _) = ui.allocate_exact_size(Vec2::new(8.0, 8.0), Sense::hover());
-                let dot_color = if clock.running {
+                let dot_color = if running {
                     ACCENT_GREEN
                 } else {
                     ACCENT_AMBER
                 };
                 ui.painter()
                     .circle_filled(dot_rect.center(), 3.5, dot_color);
-                if clock.running {
+                if running {
                     ui.painter()
                         .circle_filled(dot_rect.center(), 5.5, with_alpha(dot_color, 55));
                 }
@@ -193,9 +201,9 @@ fn draw_top_bar(
                 );
                 ui.label(
                     RichText::new(format!("T+{}", clock.tick))
-                        .size(10.0)
-                        .color(TEXT_MUTED)
-                        .family(FontFamily::Monospace),
+                    .size(10.0)
+                    .color(TEXT_MUTED)
+                    .family(FontFamily::Monospace),
                 );
 
                 theme::toolbar_divider(ui, 24.0);
@@ -218,9 +226,9 @@ fn draw_top_bar(
 
                 theme::toolbar_divider(ui, 24.0);
 
-                // Simulation playback controls.
-                let play_label = if clock.running { "PAUSE" } else { "RESUME" };
-                let play_accent = if clock.running {
+                // Simulation playback controls (pause/speed via `Time<Virtual>`).
+                let play_label = if running { "PAUSE" } else { "RESUME" };
+                let play_accent = if running {
                     ACCENT_CYAN
                 } else {
                     ACCENT_AMBER
@@ -229,12 +237,12 @@ fn draw_top_bar(
                     ui,
                     play_label,
                     play_accent,
-                    !clock.running,
+                    !running,
                     Vec2::new(66.0, 24.0),
                 )
                 .clicked()
                 {
-                    clock.running = !clock.running;
+                    time.toggle();
                 }
 
                 // Segmented speed selector.
@@ -247,7 +255,7 @@ fn draw_top_bar(
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 2.0;
                             for speed in [1.0f32, 2.0, 4.0] {
-                                let selected = (clock.speed - speed).abs() < 0.01;
+                                let selected = (time.relative_speed() - speed).abs() < 0.01;
                                 let (fill, fg) = if selected {
                                     (with_alpha(ACCENT_CYAN, 52), Color32::WHITE)
                                 } else {
@@ -269,8 +277,8 @@ fn draw_top_bar(
                                 .corner_radius(CornerRadius::same(4))
                                 .min_size(Vec2::new(30.0, 20.0));
                                 if ui.add(btn).clicked() {
-                                    clock.speed = speed;
-                                    clock.running = true;
+                                    time.set_relative_speed(speed);
+                                    time.unpause();
                                 }
                             }
                         });
@@ -288,10 +296,11 @@ fn draw_top_bar(
                     .on_hover_text("Restart mission (R)")
                     .clicked()
                     {
-                        restart.0 = true;
+                        restart_writer.write(RestartMission);
                     }
 
-                    let (status_text, status_color) = match mission.status {
+                    // Status pill comes from the `State<MissionStatus>` resource.
+                    let (status_text, status_color) = match *status.get() {
                         MissionStatus::InProgress => ("ACTIVE", ACCENT_CYAN),
                         MissionStatus::Success => ("VICTORY", ACCENT_GREEN),
                         MissionStatus::Failed => ("DEFEAT", ACCENT_RED),
@@ -969,9 +978,10 @@ fn draw_outcome_modal(
     ui: &egui::Ui,
     mission: &MissionState,
     research: &ResearchState,
-    restart: &mut RestartRequested,
+    status: &State<MissionStatus>,
+    restart_writer: &mut MessageWriter<RestartMission>,
 ) {
-    let (title, subtitle, accent) = match mission.status {
+    let (title, subtitle, accent) = match *status.get() {
         MissionStatus::Success => (
             "MISSION ACCOMPLISHED",
             format!("All {FINAL_WAVE} hostile waves repelled. Flank secured."),
@@ -1046,7 +1056,7 @@ fn draw_outcome_modal(
                     )
                     .clicked()
                     {
-                        restart.0 = true;
+                        restart_writer.write(RestartMission);
                     }
                 });
             });

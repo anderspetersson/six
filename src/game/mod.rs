@@ -20,17 +20,49 @@ use bevy_egui::EguiPrimaryContextPass;
 
 pub struct GamePlugin;
 
+/// Ordered phases within `Update` so input, mission lifecycle, terrain
+/// anchoring, and overlays run deterministically each frame. The simulation
+/// itself (wave spawning, movement, combat, effects, and the tick counter)
+/// runs in `FixedUpdate` at `TICK_HZ` and is gated by `State<MissionStatus>`
+/// and `Time<Virtual>`; rendering helpers stay in `Update` so they keep
+/// running while the mission is paused or finished.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub enum GameSet {
+    Input,
+    Lifecycle,
+    Terrain,
+    Overlay,
+}
+
 impl Plugin for GamePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<SimClock>()
             .init_resource::<MissionState>()
             .init_resource::<EventLog>()
-            .init_resource::<RestartRequested>()
             .init_resource::<player::PlayerState>()
             .init_resource::<research::ResearchState>()
             .init_resource::<sigint::SigintState>()
             .init_resource::<enemy::WaveState>()
             .init_resource::<camera::CameraRig>()
+            .init_resource::<overlay::OverlayPool>()
+            .init_state::<MissionStatus>()
+            .add_message::<RestartMission>()
+            // Fixed-step simulation tick: one step per `TICK_HZ` of virtual
+            // time. Pause and speed are handled by `Time<Virtual>`.
+            .insert_resource(Time::<Fixed>::from_hz(TICK_HZ))
+            .add_systems(
+                FixedUpdate,
+                (
+                    enemy::manage_waves,
+                    player::move_squads,
+                    enemy::enemy_ai,
+                    enemy::resolve_combat,
+                    effects::update_effects,
+                    advance_sim_clock,
+                )
+                    .chain()
+                    .run_if(in_state(MissionStatus::InProgress)),
+            )
             // Real terrain (issue #9): bevytiles streams height grids
             // anchored at Warsaw; the WorldConfig is inserted after the
             // plugin so it overrides the plugin's default anchor.
@@ -46,9 +78,11 @@ impl Plugin for GamePlugin {
             .add_systems(
                 Startup,
                 (
-                    // Icons are built first: every spawn below reads
-                    // the IconSet resource, so the chain guarantees order.
+                    // Asset sets are built first: every spawn below reads
+                    // them, so the chain guarantees order.
                     icons::build_icon_set,
+                    effects::build_effect_assets,
+                    overlay::build_overlay_assets,
                     world::setup_lighting,
                     world::spawn_sun,
                     camera::setup_camera,
@@ -58,38 +92,40 @@ impl Plugin for GamePlugin {
                 )
                     .chain(),
             )
+            .configure_sets(
+                Update,
+                (GameSet::Input, GameSet::Lifecycle, GameSet::Terrain, GameSet::Overlay)
+                    .chain(),
+            )
             .add_systems(
                 Update,
                 (
-                    advance_sim_clock,
+                    toggle_pause,
+                    sigint::toggle_sigint_view,
+                    research::toggle_research_modal,
                     camera::camera_control,
-                    player::move_squads,
-                    enemy::manage_waves,
-                    enemy::enemy_ai,
-                    // Runs after the XZ movers above so every unit's Y
-                    // tracks the terrain surface.
-                    terrain::anchor_to_terrain,
-                    enemy::resolve_combat,
-                ),
+                )
+                    .chain()
+                    .in_set(GameSet::Input),
             )
-            // Split into a second call: Bevy's system-tuple limit is 8,
-            // and the movement/anchoring above must run first.
+            // `restart_mission` runs before `check_mission_status` so the
+            // freshly reset mission is not immediately re-evaluated against
+            // the old squads (their despawn commands have not flushed yet).
+            .add_systems(
+                Update,
+                (restart_mission, check_mission_status.run_if(in_state(MissionStatus::InProgress)))
+                    .chain()
+                    .in_set(GameSet::Lifecycle),
+            )
+            .add_systems(Update, terrain::anchor_to_terrain.in_set(GameSet::Terrain))
             .add_systems(
                 Update,
                 (
                     overlay::update_comms_overlay,
-                    effects::update_effects,
-                    restart_mission,
-                    check_mission_status,
-                ),
-            )
-            .add_systems(
-                Update,
-                (
-                    sigint::toggle_sigint_view,
                     sigint::update_sigint_overlay,
-                    research::toggle_research_modal,
-                ),
+                )
+                    .chain()
+                    .in_set(GameSet::Overlay),
             )
             .add_systems(
                 PostUpdate,
@@ -99,50 +135,40 @@ impl Plugin for GamePlugin {
     }
 }
 
-/// Deterministic simulation clock: ticks at `TICK_HZ`, pausable, speed-adjustable.
-#[derive(Resource)]
+/// Simulation tick counter, advanced once per `FixedUpdate` step.
+/// Pause and speed are handled by `Time<Virtual>`, not here.
+#[derive(Resource, Default)]
 pub struct SimClock {
     pub tick: u64,
-    pub running: bool,
-    pub speed: f32,
-    accumulated: f64,
-}
-
-impl Default for SimClock {
-    fn default() -> Self {
-        Self {
-            tick: 0,
-            running: true,
-            speed: 1.0,
-            accumulated: 0.0,
-        }
-    }
 }
 
 /// Simulation tick rate in Hz.
 pub const TICK_HZ: f64 = 10.0;
 
-/// Mission state tracking for M1: win/lose conditions and objectives.
+/// Mission outcome, tracked as a Bevy `State` so the `FixedUpdate`
+/// simulation chain can be gated with `in_state` and the HUD can read
+/// the current status via `State<MissionStatus>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, States)]
+pub enum MissionStatus {
+    #[default]
+    InProgress,
+    Success,
+    Failed,
+}
+
+/// Mission counters for M1: win/lose conditions and objectives. The
+/// outcome itself lives in `State<MissionStatus>`.
 #[derive(Resource)]
 pub struct MissionState {
-    pub status: MissionStatus,
     pub squads_alive: usize,
     pub squads_total: usize,
     pub enemies_alive: usize,
     pub kills: u32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum MissionStatus {
-    InProgress,
-    Success,
-    Failed,
-}
-
 impl Default for MissionState {
     fn default() -> Self {
         Self {
-            status: MissionStatus::InProgress,
             squads_alive: 0,
             squads_total: 0,
             enemies_alive: 0,
@@ -166,16 +192,29 @@ impl EventLog {
     }
 }
 
-/// Set by the HUD restart button or the `R` key; consumed by `restart_mission`.
-#[derive(Resource, Default)]
-pub struct RestartRequested(pub bool);
+/// Message requesting a full mission restart (HUD button or `R` key).
+/// `restart_mission` drains it in `Update`; the HUD and keyboard handlers
+/// only write the message.
+#[derive(Debug, Clone, Copy, Message)]
+pub struct RestartMission;
+
+/// Pause / resume the simulation by toggling `Time<Virtual>` (Space key).
+/// The `FixedUpdate` chain is gated on `in_state(MissionStatus::InProgress)`
+/// and runs at `TICK_HZ`, so pausing `Time<Virtual>` freezes the simulation
+/// without freezing rendering or the HUD.
+fn toggle_pause(mut time: ResMut<Time<Virtual>>, keyboard: Res<ButtonInput<KeyCode>>) {
+    if keyboard.just_pressed(KeyCode::Space) {
+        time.toggle();
+    }
+}
 
 /// Restart the mission from scratch (R key or HUD button).
+/// Reads `RestartMission` messages and resets the mission state; a
+/// pending `NextState` of `InProgress` restores the simulation gate.
 #[allow(clippy::too_many_arguments)]
 fn restart_mission(
     mut commands: Commands,
-    keyboard: Res<ButtonInput<KeyCode>>,
-    mut requested: ResMut<RestartRequested>,
+    mut messages: MessageReader<RestartMission>,
     mut clock: ResMut<SimClock>,
     mut mission: ResMut<MissionState>,
     mut research: ResMut<research::ResearchState>,
@@ -183,20 +222,22 @@ fn restart_mission(
     mut player: ResMut<player::PlayerState>,
     mut sigint: ResMut<sigint::SigintState>,
     mut log: ResMut<EventLog>,
+    mut next_state: ResMut<NextState<MissionStatus>>,
     icons: Res<icons::IconSet>,
     world: Res<bevytiles::config::WorldConfig>,
     squads: Query<Entity, With<world::Squad>>,
     enemies: Query<Entity, With<enemy::Enemy>>,
     effects: Query<Entity, With<effects::Effect>>,
-    // Overlay markers are rebuilt (despawned) every frame by
-    // `overlay::update_comms_overlay`, so they need no cleanup here.
+    // Overlay pool entries are updated/hidden in place every frame by
+    // `overlay::update_comms_overlay`; SIGINT uses Gizmos with no entities.
     // (Icons are cached in `IconSet` at startup, so respawning needs
     // no asset parameters — this stays within Bevy's 16-param cap.)
 ) {
-    if !keyboard.just_pressed(KeyCode::KeyR) && !requested.0 {
+    if messages.is_empty() {
         return;
     }
-    requested.0 = false;
+    // Drain all queued requests; a single restart is enough.
+    messages.clear();
     *clock = SimClock::default();
     *mission = MissionState::default();
     *research = research::ResearchState::default();
@@ -205,6 +246,7 @@ fn restart_mission(
     *sigint = sigint::SigintState::default();
     log.entries.clear();
     log.push("Mission restarted — Wave 1 incoming".into());
+    next_state.set_if_different(MissionStatus::InProgress);
     for ent in squads.iter() {
         commands.entity(ent).despawn();
     }
@@ -218,18 +260,19 @@ fn restart_mission(
     enemy::spawn_wave(&mut commands, &icons, &world, 1);
 }
 
+/// Evaluate win/lose conditions once per `Update`, gated on
+/// `in_state(MissionStatus::InProgress)` so a finished mission is not
+/// re-evaluated. State changes go through `NextState`, which applies
+/// before `FixedUpdate`, so the simulation gate flips on the next frame.
 fn check_mission_status(
     mut mission: ResMut<MissionState>,
     mut log: ResMut<EventLog>,
     mut research: ResMut<research::ResearchState>,
+    mut next_state: ResMut<NextState<MissionStatus>>,
     wave: Res<enemy::WaveState>,
     squads: Query<&world::Squad>,
     enemies: Query<&enemy::Enemy>,
 ) {
-    if mission.status != MissionStatus::InProgress {
-        return;
-    }
-
     let alive_squads = squads.iter().filter(|s| s.hp > 0).count();
     let alive_enemies = enemies.iter().filter(|e| e.hp > 0).count();
     mission.squads_alive = alive_squads;
@@ -241,14 +284,14 @@ fn check_mission_status(
 
     // Fail condition: all squads eliminated.
     if alive_squads == 0 {
-        mission.status = MissionStatus::Failed;
+        next_state.set_if_different(MissionStatus::Failed);
         log.push("Mission failed — all squads lost".into());
         return;
     }
 
     // Success condition: final wave cleared (M3: survive all waves).
     if wave.wave >= enemy::FINAL_WAVE && alive_enemies == 0 {
-        mission.status = MissionStatus::Success;
+        next_state.set_if_different(MissionStatus::Success);
         log.push(format!(
             "Mission success — {} kills, {} squads survived",
             mission.kills, alive_squads
@@ -260,19 +303,8 @@ fn check_mission_status(
     }
 }
 
-fn advance_sim_clock(
-    mut clock: ResMut<SimClock>,
-    time: Res<Time>,
-    keyboard: Res<ButtonInput<KeyCode>>,
-) {
-    if keyboard.just_pressed(KeyCode::Space) {
-        clock.running = !clock.running;
-    }
-    if !clock.running {
-        return;
-    }
-    clock.accumulated += time.delta_secs_f64() * f64::from(clock.speed) * TICK_HZ;
-    let whole = clock.accumulated.floor() as u64;
-    clock.accumulated -= whole as f64;
-    clock.tick += whole;
+/// Advance the tick counter once per `FixedUpdate` step. `Time<Virtual>`
+/// handles pause and speed; this only counts fixed steps.
+fn advance_sim_clock(mut clock: ResMut<SimClock>) {
+    clock.tick += 1;
 }
