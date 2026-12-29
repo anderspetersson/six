@@ -37,6 +37,25 @@ pub enum GameSet {
     Overlay,
 }
 
+type UnitVisibilityFilter = Or<(With<world::Squad>, With<enemy::Enemy>, With<world::HQNode>)>;
+type UnitVisibilityQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Has<enemy::Enemy>,
+        &'static Transform,
+        &'static mut Visibility,
+    ),
+    UnitVisibilityFilter,
+>;
+
+type MissionEntitiesFilter = Or<(
+    With<world::Squad>,
+    With<enemy::Enemy>,
+    With<effects::Effect>,
+)>;
+type MissionEntitiesQuery<'w, 's> = Query<'w, 's, Entity, MissionEntitiesFilter>;
+
 impl Plugin for GamePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<SimClock>()
@@ -260,10 +279,7 @@ fn sync_unit_visibility(
     screen: Res<State<GameScreen>>,
     research: Res<research::ResearchState>,
     friendly_units: Query<&Transform, (With<world::Squad>, Without<world::Dead>)>,
-    mut units: Query<
-        (Has<enemy::Enemy>, &Transform, &mut Visibility),
-        Or<(With<world::Squad>, With<enemy::Enemy>, With<world::HQNode>)>,
-    >,
+    mut units: UnitVisibilityQuery,
 ) {
     let sensor_range = tactical::optical_sensor_range(&research);
     let sensor_positions: Vec<(Vec3, f32)> = friendly_units
@@ -550,14 +566,7 @@ fn restart_mission(
     mut next_state: ResMut<NextState<MissionStatus>>,
     icons: Res<icons::IconSet>,
     terrain: Res<terrain::TerrainData>,
-    mission_entities: Query<
-        Entity,
-        Or<(
-            With<world::Squad>,
-            With<enemy::Enemy>,
-            With<effects::Effect>,
-        )>,
-    >,
+    mission_entities: MissionEntitiesQuery,
     // Overlay pool entries are updated/hidden in place every frame by
     // `overlay::update_comms_overlay`; SIGINT uses Gizmos with no entities.
     // (Icons are cached in `IconSet` at startup, so respawning needs

@@ -31,6 +31,8 @@ use super::{
     TogglePause, ToggleResearchModal, ToggleSigint,
 };
 
+const TOP_BAR_CONTROL_HEIGHT: f32 = 28.0;
+
 #[allow(clippy::too_many_arguments)]
 pub fn hud_top_bar(
     mut contexts: EguiContexts,
@@ -325,12 +327,12 @@ fn draw_top_bar(
                     "FUNDS  ${:.0}",
                     economy.research_funds + economy.production_funds
                 );
-                let money_button = theme::action_button(
+                let money_button = theme::fixed_action_button(
                     ui,
                     money_label,
                     ACCENT_GREEN,
                     economy.budget_popup_open,
-                    Vec2::new(120.0, 24.0),
+                    Vec2::new(120.0, TOP_BAR_CONTROL_HEIGHT),
                 )
                 .on_hover_text("Open income split controls");
                 if money_button.clicked() {
@@ -339,17 +341,6 @@ fn draw_top_bar(
 
                 let running = *screen == GameScreen::Playing;
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                    let pause_icon = if running { "Ⅱ" } else { "▶" };
-                    let pause_button = ui
-                        .add(
-                            egui::Button::new(RichText::new(pause_icon).size(15.0).strong())
-                                .min_size(Vec2::new(30.0, 24.0)),
-                        )
-                        .on_hover_text(if running { "Pause" } else { "Resume" });
-                    if pause_button.clicked() {
-                        pause_writer.write(TogglePause);
-                    }
-
                     Frame::new()
                         .fill(BG_CARD)
                         .corner_radius(CornerRadius::same(6))
@@ -358,7 +349,8 @@ fn draw_top_bar(
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 2.0;
-                                for speed in [1.0f32, 2.0, 4.0] {
+                                ui.spacing_mut().button_padding.y = 2.0;
+                                for speed in [4.0f32, 2.0, 1.0] {
                                     let selected = (time.relative_speed() - speed).abs() < 0.01;
                                     let (fill, fg) = if selected {
                                         (with_alpha(ACCENT_CYAN, 52), Color32::WHITE)
@@ -379,10 +371,65 @@ fn draw_top_bar(
                                         Stroke::NONE
                                     })
                                     .corner_radius(CornerRadius::same(4))
-                                    .min_size(Vec2::new(30.0, 20.0));
-                                    if ui.add(btn).clicked() {
+                                    // The frame adds 2 px of stroke and 4 px of vertical
+                                    // margin, matching the 28 px toolbar controls.
+                                    .min_size(Vec2::new(30.0, TOP_BAR_CONTROL_HEIGHT - 6.0));
+                                    if ui
+                                        .add_sized(
+                                            Vec2::new(30.0, TOP_BAR_CONTROL_HEIGHT - 6.0),
+                                            btn,
+                                        )
+                                        .clicked()
+                                    {
                                         speed_writer.write(SetSpeed(speed));
                                     }
+                                }
+
+                                let pause_button = ui
+                                    .add_sized(
+                                        Vec2::new(30.0, TOP_BAR_CONTROL_HEIGHT - 6.0),
+                                        egui::Button::new(" ")
+                                            .fill(Color32::TRANSPARENT)
+                                            .stroke(Stroke::NONE)
+                                            .corner_radius(CornerRadius::same(4))
+                                            .min_size(Vec2::new(
+                                                30.0,
+                                                TOP_BAR_CONTROL_HEIGHT - 6.0,
+                                            )),
+                                    )
+                                    .on_hover_text(if running { "Pause" } else { "Resume" });
+                                let icon_color = if pause_button.is_pointer_button_down_on()
+                                    || pause_button.hovered()
+                                {
+                                    Color32::WHITE
+                                } else {
+                                    TEXT_SECONDARY
+                                };
+                                let center = pause_button.rect.center();
+                                if running {
+                                    for x_offset in [-3.0, 3.0] {
+                                        ui.painter().rect_filled(
+                                            egui::Rect::from_center_size(
+                                                center + Vec2::new(x_offset, 0.0),
+                                                Vec2::new(2.0, 8.0),
+                                            ),
+                                            CornerRadius::same(1),
+                                            icon_color,
+                                        );
+                                    }
+                                } else {
+                                    ui.painter().add(egui::Shape::convex_polygon(
+                                        vec![
+                                            center + Vec2::new(-3.5, -4.5),
+                                            center + Vec2::new(-3.5, 4.5),
+                                            center + Vec2::new(4.5, 0.0),
+                                        ],
+                                        icon_color,
+                                        Stroke::NONE,
+                                    ));
+                                }
+                                if pause_button.clicked() {
+                                    pause_writer.write(TogglePause);
                                 }
                             });
                         });
@@ -390,12 +437,12 @@ fn draw_top_bar(
                     // Research button shows the available research budget.
                     let research_label =
                         format!("RESEARCH [T]  ${:.0}", economy.research_funds.floor());
-                    if theme::action_button(
+                    if theme::fixed_action_button(
                         ui,
                         research_label,
                         ACCENT_AMBER,
                         research.modal_open,
-                        Vec2::new(134.0, 24.0),
+                        Vec2::new(134.0, TOP_BAR_CONTROL_HEIGHT),
                     )
                     .clicked()
                     {
@@ -404,12 +451,12 @@ fn draw_top_bar(
 
                     // SIGINT button or compact locked indicator.
                     if research.level(research::EW_SENSORS) > 0 {
-                        if theme::action_button(
+                        if theme::fixed_action_button(
                             ui,
                             "SIGINT [V]",
                             ACCENT_PURPLE,
                             sigint.open,
-                            Vec2::new(82.0, 24.0),
+                            Vec2::new(82.0, TOP_BAR_CONTROL_HEIGHT),
                         )
                         .clicked()
                         {

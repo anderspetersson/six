@@ -247,6 +247,28 @@ pub fn action_button(
     active: bool,
     min_size: Vec2,
 ) -> egui::Response {
+    ui.add(action_button_widget(text, accent, active).min_size(min_size))
+}
+
+/// Styled action button constrained to an exact widget size.
+pub fn fixed_action_button(
+    ui: &mut egui::Ui,
+    text: impl Into<String>,
+    accent: Color32,
+    active: bool,
+    size: Vec2,
+) -> egui::Response {
+    ui.add_sized(
+        size,
+        action_button_widget(text, accent, active).min_size(size),
+    )
+}
+
+fn action_button_widget(
+    text: impl Into<String>,
+    accent: Color32,
+    active: bool,
+) -> egui::Button<'static> {
     let text = text.into();
     let (fill, border, fg) = if active {
         (
@@ -257,12 +279,10 @@ pub fn action_button(
     } else {
         (rgba(22, 31, 44, 230), with_alpha(accent, 75), TEXT_PRIMARY)
     };
-    let btn = egui::Button::new(RichText::new(text).size(11.5).strong().color(fg))
+    egui::Button::new(RichText::new(text).size(11.5).strong().color(fg))
         .fill(fill)
         .stroke(Stroke::new(1.0, border))
         .corner_radius(CornerRadius::same(6))
-        .min_size(min_size);
-    ui.add(btn)
 }
 
 /// Subtle vertical hairline separator for horizontal toolbars.
