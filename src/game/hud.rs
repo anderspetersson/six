@@ -506,110 +506,128 @@ fn draw_unit_rail(
     icons: UnitUiIcons,
     select_writer: &mut MessageWriter<SelectSquad>,
 ) {
-    let panel_height = (ui.max_rect().height() - 190.0).clamp(180.0, 320.0);
     egui::Area::new(egui::Id::new("unit_rail"))
         .anchor(Align2::LEFT_TOP, [12.0, 54.0])
         .order(egui::Order::Middle)
         .show(ui, |ui| {
             theme::floating_panel_frame(ACCENT_GREEN).show(ui, |ui| {
                 ui.set_width(232.0);
-                egui::ScrollArea::vertical()
-                    .max_height(panel_height)
-                    .id_salt("friendly_force")
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new("FRIENDLY FORCE")
-                                    .size(10.5)
-                                    .strong()
-                                    .color(TEXT_SECONDARY)
-                                    .family(FontFamily::Monospace),
-                            );
-                            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                                theme::status_pill(
-                                    ui,
-                                    &format!(
-                                        "{} LIVE",
-                                        roster.entries.iter().filter(|e| !e.dead).count()
-                                    ),
-                                    ACCENT_GREEN,
-                                    with_alpha(ACCENT_GREEN, 24),
-                                    with_alpha(ACCENT_GREEN, 100),
-                                );
-                            });
-                        });
-                        let mut selected_entry = None;
-                        let live_entries: Vec<_> =
-                            roster.entries.iter().filter(|e| !e.dead).collect();
-                        if live_entries.is_empty() {
-                            ui.label(
-                                RichText::new("No units deployed")
-                                    .size(10.5)
-                                    .color(TEXT_MUTED),
-                            );
-                        }
-                        for entry in live_entries {
-                            let selected = player.selected == Some(entry.entity);
-                            if roster_row(ui, entry, selected, icons) {
-                                select_writer.write(SelectSquad(entry.entity));
-                            }
-                            if selected {
-                                selected_entry = Some(entry);
-                            }
-                        }
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("FRIENDLY FORCE")
+                            .size(10.5)
+                            .strong()
+                            .color(TEXT_SECONDARY)
+                            .family(FontFamily::Monospace),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        theme::status_pill(
+                            ui,
+                            &format!("{} LIVE", roster.entries.iter().filter(|e| !e.dead).count()),
+                            ACCENT_GREEN,
+                            with_alpha(ACCENT_GREEN, 24),
+                            with_alpha(ACCENT_GREEN, 100),
+                        );
+                    });
+                });
+                ui.horizontal(|ui| {
+                    for (kind, short_name) in [
+                        (UnitKind::Infantry, "INF"),
+                        (UnitKind::Mortar, "MRT"),
+                        (UnitKind::Artillery, "ART"),
+                    ] {
+                        let color = unit_color(kind);
+                        let count = roster
+                            .entries
+                            .iter()
+                            .filter(|entry| !entry.dead && entry.kind == kind)
+                            .count();
+                        theme::status_pill(
+                            ui,
+                            &format!("{short_name} {count}"),
+                            color,
+                            with_alpha(color, 24),
+                            with_alpha(color, 100),
+                        );
+                    }
+                });
 
-                        if let Some(entry) = selected_entry {
-                            let linked =
-                                entry.kind.has_sensors() || tactical.linked(entry.position);
-                            theme::card_frame(BG_CARD, with_alpha(unit_color(entry.kind), 120))
-                                .show(ui, |ui| {
-                                    ui.horizontal(|ui| {
-                                        ui.add(egui::Image::new((
-                                            icons.for_unit(entry.kind, entry.id),
-                                            Vec2::splat(34.0),
-                                        )));
-                                        ui.vertical(|ui| {
-                                            ui.label(
-                                                RichText::new(format!(
-                                                    "{} {}",
-                                                    entry.name, entry.id
-                                                ))
-                                                .size(11.0)
-                                                .strong()
-                                                .color(TEXT_PRIMARY),
-                                            );
-                                            ui.label(
-                                                RichText::new(if linked {
-                                                    "LINK OK"
-                                                } else {
-                                                    "NO LINK"
-                                                })
-                                                .size(9.0)
-                                                .color(if linked {
-                                                    ACCENT_GREEN
-                                                } else {
-                                                    ACCENT_AMBER
-                                                })
-                                                .family(FontFamily::Monospace),
-                                            );
-                                        });
-                                    });
-                                    ui.add_space(3.0);
-                                    theme::hp_bar(ui, entry.hp, entry.max_hp, 10.0);
+                let mut live_entries: Vec<_> = roster.entries.iter().filter(|e| !e.dead).collect();
+                // Keep support units at the top so Mortar and Artillery remain
+                // visible before infantry as the roster grows.
+                live_entries.sort_by_key(|entry| {
+                    let kind_order = match entry.kind {
+                        UnitKind::Mortar => 0,
+                        UnitKind::Artillery => 1,
+                        UnitKind::Infantry => 2,
+                    };
+                    (kind_order, entry.id)
+                });
+
+                if live_entries.is_empty() {
+                    ui.label(
+                        RichText::new("No units deployed")
+                            .size(10.5)
+                            .color(TEXT_MUTED),
+                    );
+                }
+
+                let mut selected_entry = None;
+                for entry in &live_entries {
+                    let selected = player.selected == Some(entry.entity);
+                    if roster_row(ui, entry, selected, icons) {
+                        select_writer.write(SelectSquad(entry.entity));
+                    }
+                    if selected {
+                        selected_entry = Some(*entry);
+                    }
+                }
+
+                if let Some(entry) = selected_entry {
+                    let linked = tactical.linked_sensor(entry.entity, entry.position);
+                    theme::card_frame(BG_CARD, with_alpha(unit_color(entry.kind), 120)).show(
+                        ui,
+                        |ui| {
+                            ui.horizontal(|ui| {
+                                ui.add(egui::Image::new((
+                                    icons.for_unit(entry.kind, entry.id),
+                                    Vec2::splat(34.0),
+                                )));
+                                ui.vertical(|ui| {
                                     ui.label(
-                                        RichText::new(format!(
-                                            "DMG {}  ·  RNG {:.0}  ·  SPD {:.1}",
-                                            entry.kind.damage(research),
-                                            entry.kind.attack_range(research),
-                                            entry.kind.move_speed(research)
-                                        ))
+                                        RichText::new(format!("{} {}", entry.name, entry.id))
+                                            .size(11.0)
+                                            .strong()
+                                            .color(TEXT_PRIMARY),
+                                    );
+                                    ui.label(
+                                        RichText::new(if linked {
+                                            "SENSOR LINK OK"
+                                        } else {
+                                            "SENSOR LOCAL"
+                                        })
                                         .size(9.0)
-                                        .color(TEXT_SECONDARY)
+                                        .color(if linked { ACCENT_GREEN } else { ACCENT_AMBER })
                                         .family(FontFamily::Monospace),
                                     );
                                 });
-                        }
-                    });
+                            });
+                            ui.add_space(3.0);
+                            theme::hp_bar(ui, entry.hp, entry.max_hp, 10.0);
+                            ui.label(
+                                RichText::new(format!(
+                                    "DMG {}  ·  RNG {:.0}  ·  SPD {:.1}",
+                                    entry.kind.damage(research),
+                                    entry.kind.attack_range(research),
+                                    entry.kind.move_speed(research)
+                                ))
+                                .size(9.0)
+                                .color(TEXT_SECONDARY)
+                                .family(FontFamily::Monospace),
+                            );
+                        },
+                    );
+                }
             });
         });
 }
@@ -704,10 +722,7 @@ fn production_row(
             } else {
                 Color32::WHITE
             };
-            ui.add(
-                egui::Image::new((icons.for_unit(kind, 1), Vec2::splat(38.0)))
-                    .tint(icon_tint),
-            );
+            ui.add(egui::Image::new((icons.for_unit(kind, 1), Vec2::splat(38.0))).tint(icon_tint));
             ui.vertical(|ui| {
                 ui.label(
                     RichText::new(kind.label().to_uppercase())

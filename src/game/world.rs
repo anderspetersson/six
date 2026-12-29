@@ -13,9 +13,8 @@ use bevy::prelude::*;
 pub struct MapIcon;
 
 /// Friendly unit role (issue #13).
-/// Only `Infantry` carries sensors; `Mortar` and `Artillery` are
-/// indirect-fire units with no sensors and rely on communicating with
-/// a sensor-capable unit that has sensor range to the enemy.
+/// Every friendly unit carries sensors. Mortar and Artillery need a local
+/// or linked sensor contact before they can use indirect fire.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnitKind {
     Infantry,
@@ -24,10 +23,9 @@ pub enum UnitKind {
 }
 
 impl UnitKind {
-    /// Whether this unit has sensors (can spot enemies directly and
-    /// detect emitters for SIGINT).
+    /// Whether this unit carries sensors for enemy contacts and SIGINT.
     pub fn has_sensors(self) -> bool {
-        matches!(self, Self::Infantry)
+        true
     }
 
     pub fn label(self) -> &'static str {
@@ -106,9 +104,8 @@ pub struct Health {
 #[derive(Component)]
 pub struct Dead;
 
-/// Marker for a unit with sensors (Infantry only). Systems that need
-/// sensor-capable units query `With<Sensor>` rather than checking
-/// `UnitKind::has_sensors()` on every squad.
+/// Marker for a friendly unit with sensors. Systems that need sensor
+/// positions query `With<Sensor>` rather than checking unit roles.
 #[derive(Component)]
 pub struct Sensor;
 
@@ -129,9 +126,8 @@ pub enum Faction {
 /// A friendly unit — an abstracted friendly element shown as a flat
 /// NATO APP-6(E) map symbol (issues #12, #13, #14, see `icons`).
 /// Player-controlled: click a unit, then click the ground to move it.
-/// Infantry auto-fire when spotting an enemy or receiving a shared
-/// contact; Mortar and Artillery have no sensors and only fire when
-/// communicating with a sensor-capable unit that spots the target.
+/// Friendly units provide sensor contacts. Infantry can fire directly;
+/// Mortar and Artillery can use local or linked sensor contacts.
 #[derive(Component)]
 pub struct Squad {
     pub id: u32,
@@ -313,11 +309,7 @@ pub fn spawn_squad(
         Mesh3d(icons.plane.clone()),
         MeshMaterial3d(icons.unit_for(kind, id)),
     );
-    if kind.has_sensors() {
-        commands.spawn((base, Sensor));
-    } else {
-        commands.spawn(base);
-    }
+    commands.spawn((base, Sensor));
 }
 
 /// Orient all `MapIcon` planes cleanly toward the orthographic isometric camera
@@ -358,11 +350,38 @@ mod tests {
     }
 
     #[test]
-    fn artillery_and_mortar_have_no_sensors_and_longer_heavier_fire() {
+    fn all_friendly_units_have_sensors_and_indirect_fire_is_heavier() {
         let r = super::super::research::ResearchState::default();
         assert!(UnitKind::Infantry.has_sensors());
-        assert!(!UnitKind::Mortar.has_sensors());
-        assert!(!UnitKind::Artillery.has_sensors());
+        assert!(UnitKind::Mortar.has_sensors());
+        assert!(UnitKind::Artillery.has_sensors());
+
+        let contact = Vec3::new(25.0, 0.0, 0.0);
+        let enemy = Vec3::new(30.0, 0.0, 0.0);
+        assert_eq!(
+            super::super::enemy::can_engage_enemy(
+                UnitKind::Artillery,
+                contact,
+                enemy,
+                55.0,
+                12.0,
+                &[],
+                18.0,
+            ),
+            Some(false)
+        );
+        assert_eq!(
+            super::super::enemy::can_engage_enemy(
+                UnitKind::Mortar,
+                contact,
+                enemy,
+                28.0,
+                12.0,
+                &[],
+                18.0,
+            ),
+            Some(false)
+        );
 
         assert!(UnitKind::Artillery.attack_range(&r) > UnitKind::Mortar.attack_range(&r));
         assert!(UnitKind::Mortar.attack_range(&r) > UnitKind::Infantry.attack_range(&r));

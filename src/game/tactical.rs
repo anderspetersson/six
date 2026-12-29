@@ -59,16 +59,16 @@ pub struct TacticalState {
     pub hq_positions: Vec<Vec3>,
     pub link_range: f32,
     pub sensor_range: f32,
-    /// `max(squad_attack_range, sensor_range)` — the range a spotter
+    /// `max(squad_attack_range, sensor_range)` — the range a sensor
     /// needs to see a contact.
-    pub spotter_range: f32,
+    pub sensor_contact_range: f32,
     /// Optical visibility radius for every friendly squad.
     pub optical_range: f32,
 }
 
 /// Apply the mission-wide optical range increase to the current spotting
 /// range. This affects visual coverage only; combat and contact sharing keep
-/// using `spotter_range`.
+/// using `sensor_contact_range`.
 pub fn optical_sensor_range(research: &ResearchState) -> f32 {
     research.squad_attack_range().max(research.sensor_range()) * 2.0
 }
@@ -93,7 +93,7 @@ impl TacticalState {
     }
 
     /// Sensor positions excluding `excluded` (the firing unit itself),
-    /// for shared-spotter checks. Derived from the snapshot, not a
+    /// for shared-contact checks. Derived from the snapshot, not a
     /// fresh world query.
     pub fn other_sensor_positions(&self, excluded: Entity) -> Vec<Vec3> {
         self.sensor_positions
@@ -108,6 +108,14 @@ impl TacticalState {
         self.sensor_positions
             .iter()
             .any(|(_, sp)| pos.distance(*sp) <= self.link_range)
+    }
+
+    /// Whether a live sensor other than `excluded` is within link range of
+    /// `pos`. The selected unit's own sensor does not count as a shared link.
+    pub fn linked_sensor(&self, excluded: Entity, pos: Vec3) -> bool {
+        self.sensor_positions.iter().any(|(entity, sensor_pos)| {
+            *entity != excluded && pos.distance(*sensor_pos) <= self.link_range
+        })
     }
 
     /// Number of live EW (jammer) enemies.
@@ -198,7 +206,7 @@ pub fn compute_tactical_state(
         hq_positions: hqs.iter().map(|(_, t)| t.translation).collect(),
         link_range: research.link_range(),
         sensor_range: research.sensor_range(),
-        spotter_range: research.squad_attack_range().max(research.sensor_range()),
+        sensor_contact_range: research.squad_attack_range().max(research.sensor_range()),
         optical_range: optical_sensor_range(&research),
     };
 }
