@@ -24,6 +24,7 @@ pub struct EffectAssets {
     pub tracer_artillery: Handle<StandardMaterial>,
     pub burst_enemy: Handle<StandardMaterial>,
     pub burst_squad: Handle<StandardMaterial>,
+    pub burst_indirect: Handle<StandardMaterial>,
 }
 
 fn emissive_material(
@@ -51,6 +52,7 @@ pub fn build_effect_assets(
         tracer_artillery: emissive_material(&mut materials, Color::srgb(1.0, 0.92, 0.72)),
         burst_enemy: emissive_material(&mut materials, Color::srgb(0.95, 0.45, 0.35)),
         burst_squad: emissive_material(&mut materials, Color::srgb(0.95, 0.65, 0.35)),
+        burst_indirect: emissive_material(&mut materials, Color::srgb(1.0, 0.42, 0.08)),
     });
 }
 

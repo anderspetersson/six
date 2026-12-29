@@ -36,6 +36,10 @@ pub const FINAL_WAVE: u32 = 3;
 /// Radius of an EW unit's jamming field.
 pub const JAM_RADIUS: f32 = 9.0;
 
+/// Indirect-fire travel times in simulation seconds.
+const MORTAR_FLIGHT_TIME: f32 = 2.4;
+const ARTILLERY_FLIGHT_TIME: f32 = 3.2;
+
 /// A hostile unit — a flat red X map-symbol icon (issue #12).
 /// EW units project a jamming field and get the maroon/arcs variant.
 /// `Health` (hp / max_hp) and the `Jammer` marker live on separate
@@ -364,7 +368,8 @@ pub fn can_engage_enemy(
 ///   detect the enemy themselves or another friendly sensor within
 ///   `link_range` detects it.
 ///
-/// Shared contacts deal +1 damage. Kills spawn feedback
+/// Shared contacts deal +1 damage. Mortar/artillery damage resolves after
+/// a short flight to the target's position at launch. Kills spawn feedback
 /// bursts. When a unit's `Health` reaches zero it is marked `Dead`
 /// (and `despawn_dead` removes it); this system never despawns directly.
 /// All positions and ranges come from the `TacticalState` snapshot
@@ -395,6 +400,32 @@ pub fn resolve_combat(
     // Friendly units fire (cooldown-gated).
     for (ent, mut squad, _health, squad_transform) in squads.iter_mut() {
         squad.attack_timer -= dt;
+        if let Some(mut shot) = squad.pending_shot {
+            shot.remaining -= dt;
+            if shot.remaining > 0.0 {
+                squad.pending_shot = Some(shot);
+                continue;
+            }
+
+            squad.pending_shot = None;
+            super::effects::spawn_burst(
+                &mut commands,
+                &effect_assets,
+                shot.impact_position,
+                effect_assets.burst_indirect.clone(),
+            );
+            if let Ok((_, _enemy, mut enemy_health, _)) = enemies.get_mut(shot.target)
+                && enemy_health.hp > 0
+            {
+                enemy_health.hp -= shot.damage;
+                if enemy_health.hp <= 0 {
+                    commands.entity(shot.target).insert(Dead);
+                    mission.kills += 1;
+                    log.push(format!("{} destroyed an enemy", squad.name));
+                }
+            }
+            continue;
+        }
         if squad.attack_timer > 0.0 {
             continue;
         }
@@ -433,7 +464,6 @@ pub fn resolve_combat(
         let Ok((_, _enemy, mut enemy_health, et)) = enemies.get_mut(eent) else {
             continue;
         };
-        enemy_health.hp -= dmg;
         squad.attack_timer = squad.kind.attack_cooldown(&research);
         let tracer_mat = match squad.kind {
             UnitKind::Infantry => effect_assets.tracer_infantry.clone(),
@@ -447,6 +477,22 @@ pub fn resolve_combat(
             et.translation,
             tracer_mat,
         );
+        let flight_time = match squad.kind {
+            UnitKind::Mortar => Some(MORTAR_FLIGHT_TIME),
+            UnitKind::Artillery => Some(ARTILLERY_FLIGHT_TIME),
+            UnitKind::Infantry => None,
+        };
+        if let Some(remaining) = flight_time {
+            squad.pending_shot = Some(super::world::PendingShot {
+                target: eent,
+                impact_position: et.translation,
+                remaining,
+                damage: dmg,
+            });
+            continue;
+        }
+
+        enemy_health.hp -= dmg;
         if enemy_health.hp <= 0 {
             commands.entity(eent).insert(Dead);
             mission.kills += 1;

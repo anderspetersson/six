@@ -128,6 +128,16 @@ pub enum Faction {
 /// Player-controlled: click a unit, then click the ground to move it.
 /// Friendly units provide sensor contacts. Infantry can fire directly;
 /// Mortar and Artillery can use local or linked sensor contacts.
+#[derive(Debug, Clone, Copy)]
+pub struct PendingShot {
+    /// Enemy chosen when this shot was fired; used to apply damage at impact.
+    pub target: Entity,
+    /// Aim point captured at launch for the impact effect.
+    pub impact_position: Vec3,
+    pub remaining: f32,
+    pub damage: i32,
+}
+
 #[derive(Component)]
 pub struct Squad {
     pub id: u32,
@@ -137,6 +147,8 @@ pub struct Squad {
     pub destination: Option<Vec3>,
     /// Seconds until the unit can fire again.
     pub attack_timer: f32,
+    /// Mortar and artillery rounds currently in flight.
+    pub pending_shot: Option<PendingShot>,
 }
 
 /// HQ node — the hub of the comms overlay. Links run HQ ↔ squads.
@@ -301,6 +313,7 @@ pub fn spawn_squad(
             kind,
             destination: None,
             attack_timer: 0.0,
+            pending_shot: None,
         },
         Health { hp, max_hp: hp },
         Faction::Friendly,

@@ -149,6 +149,8 @@ pub struct RosterEntry {
     pub position: Vec3,
     /// Seconds until this unit can fire again.
     pub attack_timer: f32,
+    /// True while a mortar/artillery round is travelling to its fixed aim point.
+    pub firing: bool,
     pub dead: bool,
 }
 
@@ -235,6 +237,7 @@ pub fn update_roster(
             destination: s.destination,
             position: t.translation,
             attack_timer: s.attack_timer,
+            firing: s.pending_shot.is_some(),
             dead: dead.is_some() || h.hp <= 0,
         });
     }

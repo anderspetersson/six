@@ -701,7 +701,9 @@ fn draw_unit_rail(
                     .family(FontFamily::Monospace),
                 );
                 if matches!(entry.kind, UnitKind::Mortar | UnitKind::Artillery) {
-                    let (status, color) = if entry.attack_timer > 0.0 {
+                    let (status, color) = if entry.firing {
+                        ("FIRING".to_owned(), ACCENT_ORANGE)
+                    } else if entry.attack_timer > 0.0 {
                         (
                             format!("RELOADING {:.1}s", entry.attack_timer),
                             ACCENT_AMBER,
