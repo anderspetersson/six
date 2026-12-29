@@ -175,8 +175,16 @@ pub fn clamp_walkable(point: Vec3, half_extent: f32) -> Vec3 {
 /// defend west of the line and enemy waves enter from the east.
 pub const FRONT_LINE_X: f32 = 18.0;
 
-/// HQ position: on the west (NATO) side, south of the Baltic Sea.
-pub const HQ_POS: Vec3 = Vec3::new(-30.0, 2.0, -6.0);
+/// Fraction of the full map width between the west edge and the HQ.
+pub const HQ_WEST_EDGE_FRACTION: f32 = 0.1;
+
+/// HQ position: 10% of the way across the diorama from its west edge.
+pub const HQ_POS: Vec3 = Vec3::new(
+    -super::terrain::DEFAULT_TERRAIN_HALF_EXTENT
+        + 2.0 * super::terrain::DEFAULT_TERRAIN_HALF_EXTENT * HQ_WEST_EDGE_FRACTION,
+    2.0,
+    -6.0,
+);
 
 /// Whether `x` is on the NATO (west) side of the front line.
 pub fn nato_side(x: f32) -> bool {

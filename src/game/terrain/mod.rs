@@ -22,6 +22,9 @@ pub enum MapStyle {
     Finland,
 }
 
+/// Default half-width/half-length of the generated diorama slab in metres.
+pub const DEFAULT_TERRAIN_HALF_EXTENT: f32 = 96.0;
+
 impl MapStyle {
     pub fn label(self) -> &'static str {
         match self {
@@ -46,7 +49,7 @@ impl Default for TerrainConfig {
         Self {
             style: MapStyle::Finland,
             seed: 1939_0022,
-            half_extent: 96.0,
+            half_extent: DEFAULT_TERRAIN_HALF_EXTENT,
             resolution: 144,
         }
     }
