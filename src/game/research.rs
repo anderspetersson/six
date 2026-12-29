@@ -61,7 +61,7 @@ pub fn branch_effect(branch: usize, _level: u8) -> &'static str {
     match branch {
         VHF => "+4 link range",
         UHF => "+0.24 squad speed",
-        HF => "jam resistance (Lv2: immune)",
+        HF => "comms jam resistance (Lv2: immune)",
         SATCOM => "+1.2 attack range, +1 damage",
         LTE => "+6 comms range (sensor sharing)",
         EW_SENSORS => "+6 sensor range (SIGINT view)",
@@ -110,9 +110,11 @@ impl ResearchState {
     pub fn attack_cooldown(&self) -> f32 {
         if self.services >= 4 { 1.1 } else { 1.6 }
     }
+    /// HF level 1 halves the radius in which enemy EW disrupts comms.
     pub fn jam_resistant(&self) -> bool {
         self.level(HF) >= 1
     }
+    /// HF level 2 makes friendly comms immune to enemy EW disruption.
     pub fn jam_immune(&self) -> bool {
         self.level(HF) >= 2
     }
@@ -122,17 +124,6 @@ impl ResearchState {
     /// see with its weapon, and unlocks the SIGINT view.
     pub fn sensor_range(&self) -> f32 {
         6.0 * f32::from(self.level(EW_SENSORS))
-    }
-    /// Damage a squad deals into a jam field, before the shared-sensor bonus.
-    pub fn jammed_damage(&self, base: i32, jammed: bool) -> i32 {
-        if !jammed || self.jam_immune() {
-            return base;
-        }
-        if self.jam_resistant() {
-            (base - 1).max(1)
-        } else {
-            (base / 2).max(1)
-        }
     }
     pub fn max_comms_level(&self) -> u8 {
         self.comms.iter().copied().max().unwrap_or(0)
@@ -242,11 +233,13 @@ mod tests {
     fn hf_jam_resistance_steps() {
         let mut r = ResearchState::default();
         let mut funds = 100.0;
-        assert_eq!(r.jammed_damage(4, true), 2); // no HF: halved
+        assert!(!r.jam_resistant());
+        assert!(!r.jam_immune());
         assert!(r.buy_comms(HF, &mut funds));
-        assert_eq!(r.jammed_damage(4, true), 3); // Lv1: -1
+        assert!(r.jam_resistant()); // Lv1 reduces comms disruption.
+        assert!(!r.jam_immune());
         assert!(r.buy_comms(HF, &mut funds));
-        assert_eq!(r.jammed_damage(4, true), 4); // Lv2: immune
+        assert!(r.jam_immune()); // Lv2 prevents comms disruption.
     }
 
     #[test]

@@ -58,6 +58,9 @@ pub struct TacticalState {
     pub jammer_positions: Vec<Vec3>,
     pub hq_positions: Vec<Vec3>,
     pub link_range: f32,
+    /// HF research reduces the effective jamming radius; level 2 removes it.
+    pub jam_resistant: bool,
+    pub jam_immune: bool,
     pub sensor_range: f32,
     /// `max(squad_attack_range, sensor_range)` — the range a sensor
     /// needs to see a contact.
@@ -85,20 +88,52 @@ impl TacticalState {
         })
     }
 
-    /// Whether `pos` is inside any live EW jamming field.
+    /// Whether `pos` is inside an effective EW comms-disruption field.
     pub fn jammed(&self, pos: Vec3) -> bool {
+        let radius = self.effective_jam_radius();
+        if radius <= 0.0 {
+            return false;
+        }
         self.jammer_positions
             .iter()
-            .any(|jp| pos.distance(*jp) <= JAM_RADIUS)
+            .any(|jp| pos.distance(*jp) <= radius)
     }
 
-    /// Sensor positions excluding `excluded` (the firing unit itself),
-    /// for shared-contact checks. Derived from the snapshot, not a
-    /// fresh world query.
-    pub fn other_sensor_positions(&self, excluded: Entity) -> Vec<Vec3> {
+    /// Whether a comms link crosses an effective EW jamming field.
+    pub fn link_jammed(&self, a: Vec3, b: Vec3) -> bool {
+        let radius = self.effective_jam_radius();
+        if radius <= 0.0 {
+            return false;
+        }
+        self.jammer_positions.iter().any(|jammer| {
+            let segment = b - a;
+            let length_squared = segment.length_squared();
+            let t = if length_squared > 0.0 {
+                ((*jammer - a).dot(segment) / length_squared).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            a.lerp(b, t).distance_squared(*jammer) <= radius * radius
+        })
+    }
+
+    fn effective_jam_radius(&self) -> f32 {
+        if self.jam_immune {
+            0.0
+        } else if self.jam_resistant {
+            JAM_RADIUS * 0.5
+        } else {
+            JAM_RADIUS
+        }
+    }
+
+    /// Sensor positions excluding `excluded` (the firing unit itself) and
+    /// any sensor whose link to `receiver_pos` crosses a jammer field.
+    /// Derived from the snapshot, not a fresh world query.
+    pub fn other_sensor_positions(&self, excluded: Entity, receiver_pos: Vec3) -> Vec<Vec3> {
         self.sensor_positions
             .iter()
-            .filter(|(e, _)| *e != excluded)
+            .filter(|(e, pos)| *e != excluded && !self.link_jammed(receiver_pos, *pos))
             .map(|(_, p)| *p)
             .collect()
     }
@@ -107,14 +142,16 @@ impl TacticalState {
     pub fn linked(&self, pos: Vec3) -> bool {
         self.sensor_positions
             .iter()
-            .any(|(_, sp)| pos.distance(*sp) <= self.link_range)
+            .any(|(_, sp)| pos.distance(*sp) <= self.link_range && !self.link_jammed(pos, *sp))
     }
 
     /// Whether a live sensor other than `excluded` is within link range of
     /// `pos`. The selected unit's own sensor does not count as a shared link.
     pub fn linked_sensor(&self, excluded: Entity, pos: Vec3) -> bool {
         self.sensor_positions.iter().any(|(entity, sensor_pos)| {
-            *entity != excluded && pos.distance(*sensor_pos) <= self.link_range
+            *entity != excluded
+                && pos.distance(*sensor_pos) <= self.link_range
+                && !self.link_jammed(pos, *sensor_pos)
         })
     }
 
@@ -209,6 +246,8 @@ pub fn compute_tactical_state(
         jammer_positions: jammers.iter().map(|t| t.translation).collect(),
         hq_positions: hqs.iter().map(|(_, t)| t.translation).collect(),
         link_range: research.link_range(),
+        jam_resistant: research.jam_resistant(),
+        jam_immune: research.jam_immune(),
         sensor_range: research.sensor_range(),
         sensor_contact_range: research.squad_attack_range().max(research.sensor_range()),
         optical_range: optical_sensor_range(&research),
@@ -289,7 +328,8 @@ mod tests {
             ],
             ..Default::default()
         };
-        let others = state.other_sensor_positions(Entity::from_raw_u32(1).expect("test entity"));
+        let others =
+            state.other_sensor_positions(Entity::from_raw_u32(1).expect("test entity"), Vec3::ZERO);
         assert_eq!(others.len(), 1);
         assert_eq!(others[0], Vec3::new(5.0, 0.0, 0.0));
     }

@@ -1,8 +1,7 @@
 //! Enemy AI — M1 had a single wave. M3 (GDD §6): the enemy gets harder and
 //! harder to beat. Waves scale in size, HP, damage and speed; from wave 2 on,
-//! every third enemy is an EW unit that projects a jamming field. The jam
-//! field halves the attack damage of any squad inside its radius and paints
-//! overlapping links dark red on the comms overlay.
+//! every third enemy is an EW unit that projects a jamming field. Jamming
+//! disrupts comms links and sensor sharing, and paints affected links dark red.
 
 use super::TICK_DELTA_SECONDS;
 use super::research::ResearchState;
@@ -280,13 +279,6 @@ pub fn enemy_ai(
     }
 }
 
-/// Whether a squad at `pos` is inside any EW jamming field.
-pub fn jammed(pos: Vec3, enemies: &[(Vec3, bool)]) -> bool {
-    enemies
-        .iter()
-        .any(|(epos, ew)| *ew && pos.distance(*epos) <= JAM_RADIUS)
-}
-
 /// Whether a sensor detects an enemy within its contact range.
 pub fn sensor_detects_enemy(sensor_pos: Vec3, enemy_pos: Vec3, sensor_range: f32) -> bool {
     sensor_pos.distance(enemy_pos) <= sensor_range
@@ -359,8 +351,8 @@ pub fn can_engage_enemy(
 }
 
 /// Resolve combat: friendly units fire at the nearest enemy they can
-/// engage (per-unit range/damage/cooldown; jam fields reduce damage
-/// unless HF is researched), enemies hit the nearest unit on their
+/// engage (per-unit range/damage/cooldown; jammed comms links cannot share
+/// contacts), enemies hit the nearest unit on their
 /// cooldown.
 /// - Infantry engage directly if they detect the enemy within attack or
 ///   sensor range, or via a sensor contact shared within comms range.
@@ -431,7 +423,7 @@ pub fn resolve_combat(
         }
         let sq_pos = squad_transform.translation;
         let range = squad.kind.attack_range(&research);
-        let other_sensors = tactical.other_sensor_positions(ent);
+        let other_sensors = tactical.other_sensor_positions(ent, sq_pos);
         let mut best_dist = f32::MAX;
         let mut best_enemy: Option<Entity> = None;
         let mut best_shared = false;
@@ -457,7 +449,7 @@ pub fn resolve_combat(
             continue;
         };
         let base_dmg = squad.kind.damage(&research);
-        let mut dmg = research.jammed_damage(base_dmg, tactical.jammed(sq_pos));
+        let mut dmg = base_dmg;
         if best_shared {
             dmg += 1;
         } // shared sensor contact: +1 damage

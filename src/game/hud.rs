@@ -1722,7 +1722,7 @@ fn comms_effect_short(branch: usize) -> &'static str {
     match branch {
         research::VHF => "+4 link range",
         research::UHF => "+0.24 squad speed",
-        research::HF => "jam resistance",
+        research::HF => "comms jam resistance",
         research::SATCOM => "+1.2 atk range · +1 dmg",
         research::LTE => "+6 comms range",
         research::EW_SENSORS => "+6 sensor range",

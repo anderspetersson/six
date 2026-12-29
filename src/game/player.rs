@@ -149,7 +149,7 @@ pub fn move_squads(
             squad.destination = None;
             continue;
         }
-        let other_sensors = tactical.other_sensor_positions(ent);
+        let other_sensors = tactical.other_sensor_positions(ent, pos);
         let range = squad.kind.attack_range(&research);
         // Hold position if this unit can actually engage a live enemy.
         let in_range = tactical.enemies.iter().any(|esnap| {

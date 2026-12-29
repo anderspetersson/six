@@ -315,7 +315,6 @@ pub fn update_comms_overlay(
 ) {
     let pulse = (time.elapsed_secs() * 4.0).sin() * 0.5 + 0.5;
     let link_range = tactical.link_range;
-    let jammed_at = |p: Vec3| tactical.jammed(p);
 
     let mut bar_idx = 0usize;
     let mut selected_bg_tf: Option<Transform> = None;
@@ -386,11 +385,7 @@ pub fn update_comms_overlay(
     {
         let a = *selected_pos;
         for &b in &tactical.hq_positions {
-            let q = link_quality(
-                a.distance(b),
-                link_range,
-                jammed_at((a + b) * 0.5) || jammed_at(a) || jammed_at(b),
-            );
+            let q = link_quality(a.distance(b), link_range, tactical.link_jammed(a, b));
             draw_link(&mut gizmos, &terrain, a, b, q, pulse);
             draw_link_target(&mut gizmos, &terrain, b, true, color_for(q));
         }
@@ -398,11 +393,7 @@ pub fn update_comms_overlay(
             if entity == selected {
                 continue;
             }
-            let q = link_quality(
-                a.distance(b),
-                link_range,
-                jammed_at((a + b) * 0.5) || jammed_at(a) || jammed_at(b),
-            );
+            let q = link_quality(a.distance(b), link_range, tactical.link_jammed(a, b));
             draw_link(&mut gizmos, &terrain, a, b, q, pulse);
             draw_link_target(&mut gizmos, &terrain, b, false, color_for(q));
         }
@@ -412,7 +403,7 @@ pub fn update_comms_overlay(
             .iter()
             .find(|squad| squad.entity == selected)
         {
-            let other_sensors = tactical.other_sensor_positions(selected);
+            let other_sensors = tactical.other_sensor_positions(selected, squad.position);
             let attack_range = squad.kind.attack_range(&research);
             let target = tactical
                 .enemies
