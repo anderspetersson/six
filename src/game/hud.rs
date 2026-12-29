@@ -1,7 +1,6 @@
 //! Modern tactical C2 HUD (GDD §5, issue #15):
-//! - Top command bar: brand mark, mission clock, tick, wave indicator,
-//!   pause/speed controls, SIGINT & Research buttons with XP badge,
-//!   mission status pill, and restart control.
+//! - Top command bar: centered wave indicator and right aligned playback,
+//!   SIGINT, and Research controls.
 //! - Right tactical sidebar: KPI tiles, wave progress rail, EW alert,
 //!   clickable force roster cards with slim HP bars & link indicators,
 //!   network summary strip, and color-coded event log.
@@ -27,14 +26,12 @@ use super::theme::{self, *};
 use super::world::{FRONT_LINE_X, HQ_POS, UnitKind};
 use super::{
     BuyCommsUpgrade, BuyService, EventLog, MissionState, MissionStatus, RestartMission,
-    SelectSquad, SetSpeed, SimClock, TogglePause, ToggleResearchModal, ToggleSigint,
+    SelectSquad, SetSpeed, TogglePause, ToggleResearchModal, ToggleSigint,
 };
 
 #[allow(clippy::too_many_arguments)]
 pub fn hud_top_bar(
     mut contexts: EguiContexts,
-    clock: Res<SimClock>,
-    mission: Res<MissionState>,
     time: Res<Time<Virtual>>,
     mut restart_writer: MessageWriter<RestartMission>,
     mut pause_writer: MessageWriter<TogglePause>,
@@ -44,8 +41,6 @@ pub fn hud_top_bar(
     sigint: Res<SigintState>,
     wave: Res<WaveState>,
     research: Res<ResearchState>,
-    status: Res<State<MissionStatus>>,
-    terrain: Res<super::terrain::TerrainData>,
 ) {
     // The HUD only reads state and writes messages (issue #19): every
     // action — pause, speed, SIGINT/research toggles, purchases, and
@@ -64,11 +59,9 @@ pub fn hud_top_bar(
     );
     draw_top_bar(
         &mut ui,
+        ctx,
         &time,
-        &clock,
-        &mission,
         &wave,
-        terrain.style.label(),
         &sigint,
         &research,
         &mut restart_writer,
@@ -76,7 +69,6 @@ pub fn hud_top_bar(
         &mut speed_writer,
         &mut sigint_writer,
         &mut research_writer,
-        &status,
     );
 }
 
@@ -196,11 +188,9 @@ pub fn hud_panels(
 #[allow(clippy::too_many_arguments)]
 fn draw_top_bar(
     ui: &mut egui::Ui,
+    ctx: &egui::Context,
     time: &Time<Virtual>,
-    clock: &SimClock,
-    mission: &MissionState,
     wave: &WaveState,
-    map_label: &str,
     sigint: &SigintState,
     research: &ResearchState,
     restart_writer: &mut MessageWriter<RestartMission>,
@@ -208,179 +198,66 @@ fn draw_top_bar(
     speed_writer: &mut MessageWriter<SetSpeed>,
     sigint_writer: &mut MessageWriter<ToggleSigint>,
     research_writer: &mut MessageWriter<ToggleResearchModal>,
-    status: &State<MissionStatus>,
 ) {
+    let wave_text = if wave.phase == WavePhase::Cooldown {
+        format!("NEXT WAVE IN {:.1}s", wave.cooldown.max(0.0))
+    } else {
+        format!("WAVE {} / {}", wave.wave, FINAL_WAVE)
+    };
     egui::Panel::top("top_bar")
         .show_separator_line(false)
         .frame(theme::top_bar_frame())
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                // Brand cluster.
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    let (mark, _) = ui.allocate_exact_size(Vec2::new(5.0, 20.0), Sense::hover());
-                    ui.painter()
-                        .rect_filled(mark, CornerRadius::same(2), ACCENT_CYAN);
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = -2.0;
-                        ui.label(
-                            RichText::new("SIX")
-                                .size(13.5)
-                                .strong()
-                                .color(TEXT_PRIMARY)
-                                .family(FontFamily::Monospace),
-                        );
-                        ui.label(
-                            RichText::new("S6 · C2")
-                                .size(8.5)
-                                .color(TEXT_MUTED)
-                                .family(FontFamily::Monospace),
-                        );
-                    });
-                });
-
-                theme::toolbar_divider(ui, 24.0);
-
-                // Mission clock: `Time<Virtual>` elapsed (pause/speed live
-                // there), plus the fixed-step tick count.
-                let secs = time.elapsed().as_secs_f64();
                 let running = !time.is_paused();
-                let (dot_rect, _) = ui.allocate_exact_size(Vec2::new(8.0, 8.0), Sense::hover());
-                let dot_color = if running { ACCENT_GREEN } else { ACCENT_AMBER };
-                ui.painter()
-                    .circle_filled(dot_rect.center(), 3.5, dot_color);
-                if running {
-                    ui.painter()
-                        .circle_filled(dot_rect.center(), 5.5, with_alpha(dot_color, 55));
-                }
-                ui.label(
-                    RichText::new(format!(
-                        "{:02}:{:02}",
-                        (secs / 60.0) as u32,
-                        (secs % 60.0) as u32
-                    ))
-                    .size(14.0)
-                    .strong()
-                    .color(TEXT_PRIMARY)
-                    .family(FontFamily::Monospace),
-                );
-                ui.label(
-                    RichText::new(format!("T+{}", clock.tick))
-                        .size(10.0)
-                        .color(TEXT_MUTED)
-                        .family(FontFamily::Monospace),
-                );
-
-                theme::toolbar_divider(ui, 24.0);
-
-                // Map style, wave & kills quick readouts.
-                theme::status_pill(
-                    ui,
-                    map_label,
-                    ACCENT_CYAN,
-                    with_alpha(ACCENT_CYAN, 22),
-                    with_alpha(ACCENT_CYAN, 80),
-                );
-                theme::status_pill(
-                    ui,
-                    &format!("WAVE {}/{}", wave.wave, FINAL_WAVE),
-                    ACCENT_AMBER,
-                    with_alpha(ACCENT_AMBER, 24),
-                    with_alpha(ACCENT_AMBER, 85),
-                );
-                theme::status_pill(
-                    ui,
-                    &format!("KILLS {}", mission.kills),
-                    TEXT_PRIMARY,
-                    BG_CARD,
-                    BORDER_SUBTLE,
-                );
-
-                theme::toolbar_divider(ui, 24.0);
-
-                // Simulation playback controls (pause/speed via `Time<Virtual>`).
-                let play_label = if running { "PAUSE" } else { "RESUME" };
-                let play_accent = if running { ACCENT_CYAN } else { ACCENT_AMBER };
-                if theme::action_button(
-                    ui,
-                    play_label,
-                    play_accent,
-                    !running,
-                    Vec2::new(66.0, 24.0),
-                )
-                .clicked()
-                {
-                    pause_writer.write(TogglePause);
-                }
-
-                // Segmented speed selector.
-                Frame::new()
-                    .fill(BG_CARD)
-                    .corner_radius(CornerRadius::same(6))
-                    .inner_margin(Margin::symmetric(2, 2))
-                    .stroke(Stroke::new(1.0, BORDER_SUBTLE))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 2.0;
-                            for speed in [1.0f32, 2.0, 4.0] {
-                                let selected = (time.relative_speed() - speed).abs() < 0.01;
-                                let (fill, fg) = if selected {
-                                    (with_alpha(ACCENT_CYAN, 52), Color32::WHITE)
-                                } else {
-                                    (Color32::TRANSPARENT, TEXT_SECONDARY)
-                                };
-                                let btn = egui::Button::new(
-                                    RichText::new(format!("{}×", speed as u32))
-                                        .size(11.0)
-                                        .strong()
-                                        .color(fg)
-                                        .family(FontFamily::Monospace),
-                                )
-                                .fill(fill)
-                                .stroke(if selected {
-                                    Stroke::new(1.0, with_alpha(ACCENT_CYAN, 170))
-                                } else {
-                                    Stroke::NONE
-                                })
-                                .corner_radius(CornerRadius::same(4))
-                                .min_size(Vec2::new(30.0, 20.0));
-                                if ui.add(btn).clicked() {
-                                    speed_writer.write(SetSpeed(speed));
-                                }
-                            }
-                        });
-                    });
-
-                // Right-aligned action & status cluster.
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                    if theme::action_button(
-                        ui,
-                        "RESTART [R]",
-                        TEXT_SECONDARY,
-                        false,
-                        Vec2::new(82.0, 24.0),
-                    )
-                    .on_hover_text("Restart mission (R)")
-                    .clicked()
-                    {
-                        restart_writer.write(RestartMission);
+                    let pause_icon = if running { "Ⅱ" } else { "▶" };
+                    let pause_button = ui
+                        .add(
+                            egui::Button::new(RichText::new(pause_icon).size(15.0).strong())
+                                .min_size(Vec2::new(30.0, 24.0)),
+                        )
+                        .on_hover_text(if running { "Pause" } else { "Resume" });
+                    if pause_button.clicked() {
+                        pause_writer.write(TogglePause);
                     }
 
-                    // Status pill comes from the `State<MissionStatus>` resource.
-                    let (status_text, status_color) = match *status.get() {
-                        MissionStatus::InProgress => ("ACTIVE", ACCENT_CYAN),
-                        MissionStatus::Success => ("VICTORY", ACCENT_GREEN),
-                        MissionStatus::Failed => ("DEFEAT", ACCENT_RED),
-                    };
-                    theme::status_pill(
-                        ui,
-                        status_text,
-                        status_color,
-                        with_alpha(status_color, 28),
-                        with_alpha(status_color, 110),
-                    );
-
-                    theme::toolbar_divider(ui, 24.0);
+                    Frame::new()
+                        .fill(BG_CARD)
+                        .corner_radius(CornerRadius::same(6))
+                        .inner_margin(Margin::symmetric(2, 2))
+                        .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 2.0;
+                                for speed in [1.0f32, 2.0, 4.0] {
+                                    let selected = (time.relative_speed() - speed).abs() < 0.01;
+                                    let (fill, fg) = if selected {
+                                        (with_alpha(ACCENT_CYAN, 52), Color32::WHITE)
+                                    } else {
+                                        (Color32::TRANSPARENT, TEXT_SECONDARY)
+                                    };
+                                    let btn = egui::Button::new(
+                                        RichText::new(format!("{}×", speed as u32))
+                                            .size(11.0)
+                                            .strong()
+                                            .color(fg)
+                                            .family(FontFamily::Monospace),
+                                    )
+                                    .fill(fill)
+                                    .stroke(if selected {
+                                        Stroke::new(1.0, with_alpha(ACCENT_CYAN, 170))
+                                    } else {
+                                        Stroke::NONE
+                                    })
+                                    .corner_radius(CornerRadius::same(4))
+                                    .min_size(Vec2::new(30.0, 20.0));
+                                    if ui.add(btn).clicked() {
+                                        speed_writer.write(SetSpeed(speed));
+                                    }
+                                }
+                            });
+                        });
 
                     // Research button with inline XP badge.
                     let research_label = format!("RESEARCH [T]  {} XP", research.xp);
@@ -420,7 +297,60 @@ fn draw_top_bar(
                     }
                 });
             });
+            let center = ui.max_rect().center();
+            ui.painter().text(
+                center,
+                Align2::CENTER_CENTER,
+                wave_text,
+                egui::FontId::new(12.0, FontFamily::Monospace),
+                ACCENT_AMBER,
+            );
         });
+
+    if time.is_paused() {
+        egui::Window::new("PAUSED")
+            .id(egui::Id::new("pause_menu"))
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .frame(theme::modal_frame(ACCENT_CYAN))
+            .show(ctx, |ui| {
+                ui.set_min_width(220.0);
+                ui.vertical_centered(|ui| {
+                    ui.label(
+                        RichText::new("PAUSED")
+                            .size(17.0)
+                            .strong()
+                            .color(TEXT_PRIMARY),
+                    );
+                    ui.add_space(10.0);
+                    if theme::action_button(
+                        ui,
+                        "RESUME",
+                        ACCENT_CYAN,
+                        false,
+                        Vec2::new(180.0, 30.0),
+                    )
+                    .clicked()
+                    {
+                        pause_writer.write(TogglePause);
+                    }
+                    if theme::action_button(
+                        ui,
+                        "RESTART MISSION",
+                        TEXT_SECONDARY,
+                        false,
+                        Vec2::new(180.0, 30.0),
+                    )
+                    .clicked()
+                    {
+                        restart_writer.write(RestartMission);
+                        pause_writer.write(TogglePause);
+                    }
+                });
+            });
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
