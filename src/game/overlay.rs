@@ -160,6 +160,38 @@ fn draw_link(
     gizmos.sphere(Isometry3d::from_translation(mid_pt), node_radius, color);
 }
 
+/// Mark the far end of a selected unit's comms link. HQ nodes use a
+/// diamond and squads use a circle, so the link target is identifiable
+/// without relying on color alone.
+fn draw_link_target(
+    gizmos: &mut Gizmos,
+    terrain: &TerrainData,
+    position: Vec3,
+    is_hq: bool,
+    color: Color,
+) {
+    const SEGMENTS: usize = 8;
+    let center = Vec3::new(
+        position.x,
+        terrain.surface_y(position.x, position.z) + 0.72,
+        position.z,
+    );
+    let radius = 0.52;
+    let mut previous = Vec3::ZERO;
+    for i in 0..=SEGMENTS {
+        let angle = if is_hq {
+            std::f32::consts::FRAC_PI_4 + i as f32 * std::f32::consts::FRAC_PI_2
+        } else {
+            i as f32 * std::f32::consts::TAU / SEGMENTS as f32
+        };
+        let point = center + Vec3::new(angle.cos() * radius, 0.0, angle.sin() * radius);
+        if i > 0 {
+            gizmos.line(previous, point, color);
+        }
+        previous = point;
+    }
+}
+
 type PooledOverlayQuery<'w, 's> = Query<
     'w,
     's,
@@ -310,25 +342,35 @@ pub fn update_comms_overlay(
         }
     }
 
-    // Links: HQ <-> squads and squad <-> squad, colored by quality.
-    let mut endpoints: Vec<Vec3> = tactical.hq_positions.clone();
-    let hq_count = endpoints.len();
-    for (_, p) in &squad_positions {
-        endpoints.push(*p);
-    }
-    for i in 0..endpoints.len() {
-        for j in (i + 1)..endpoints.len() {
-            if i < hq_count && j < hq_count {
-                continue;
-            } // no HQ-HQ links
-            let a = endpoints[i];
-            let b = endpoints[j];
+    // Draw only the selected squad's links. This makes every visible line
+    // read as a connection from that unit; target shapes distinguish HQs
+    // (diamonds) from other squads (circles).
+    if let Some(selected) = player.selected
+        && let Some((_, selected_pos)) = squad_positions
+            .iter()
+            .find(|(entity, _)| *entity == selected)
+    {
+        let a = *selected_pos;
+        for &b in &tactical.hq_positions {
             let q = link_quality(
                 a.distance(b),
                 link_range,
                 jammed_at((a + b) * 0.5) || jammed_at(a) || jammed_at(b),
             );
             draw_link(&mut gizmos, &terrain, a, b, q, pulse);
+            draw_link_target(&mut gizmos, &terrain, b, true, color_for(q));
+        }
+        for &(entity, b) in &squad_positions {
+            if entity == selected {
+                continue;
+            }
+            let q = link_quality(
+                a.distance(b),
+                link_range,
+                jammed_at((a + b) * 0.5) || jammed_at(a) || jammed_at(b),
+            );
+            draw_link(&mut gizmos, &terrain, a, b, q, pulse);
+            draw_link_target(&mut gizmos, &terrain, b, false, color_for(q));
         }
     }
 
