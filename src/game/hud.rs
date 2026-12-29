@@ -1,9 +1,8 @@
 //! Modern tactical C2 HUD (GDD §5, issue #15):
 //! - Top command bar: centered wave indicator and right aligned playback,
 //!   SIGINT, and Research controls.
-//! - Right tactical sidebar: KPI tiles, wave progress rail, EW alert,
-//!   clickable force roster cards with slim HP bars & link indicators,
-//!   network summary strip, and color-coded event log.
+//! - Left unit rail with clickable unit icons and selected-unit details,
+//!   plus a bottom-left color-coded event log.
 //! - Bottom control bar: compact keycap shortcut badges.
 //! - Centered Research Tree modal over a dimmed scrim with 2×3 card grid
 //!   and connected sequential Services pipeline.
@@ -13,17 +12,17 @@
 use bevy::prelude::*;
 use bevy_egui::EguiContexts;
 use bevy_egui::egui::{
-    self, Align, Align2, Color32, CornerRadius, FontFamily, Frame, Margin, Rect, RichText, Sense,
-    Stroke, StrokeKind, UiBuilder, Vec2,
+    self, Align, Align2, Color32, CornerRadius, FontFamily, Frame, Margin, RichText, Sense, Stroke,
+    UiBuilder, Vec2,
 };
 
-use super::enemy::{FINAL_WAVE, WAVE_COOLDOWN, WavePhase, WaveState};
+use super::enemy::{FINAL_WAVE, WavePhase, WaveState};
 use super::player::PlayerState;
 use super::research::{self, ResearchState};
 use super::sigint::{SigintState, detect_emitters};
 use super::tactical::{RosterState, TacticalState};
 use super::theme::{self, *};
-use super::world::{FRONT_LINE_X, HQ_POS, UnitKind};
+use super::world::UnitKind;
 use super::{
     BuyCommsUpgrade, BuyService, EventLog, MissionState, MissionStatus, RestartMission,
     SelectSquad, SetSpeed, TogglePause, ToggleResearchModal, ToggleSigint,
@@ -75,11 +74,9 @@ pub fn hud_top_bar(
 #[allow(clippy::too_many_arguments)]
 pub fn hud_side_panel(
     mut contexts: EguiContexts,
-    mission: Res<MissionState>,
     log: Res<EventLog>,
     mut select_writer: MessageWriter<SelectSquad>,
     player: Res<PlayerState>,
-    wave: Res<WaveState>,
     research: Res<ResearchState>,
     tactical: Res<TacticalState>,
     roster: Res<RosterState>,
@@ -94,17 +91,15 @@ pub fn hud_side_panel(
         "main".into(),
         UiBuilder::new().max_rect(viewport),
     );
-    draw_side_panel(
-        &mut ui,
-        &mission,
-        &wave,
+    draw_unit_rail(
+        &ui,
         &player,
         &tactical,
         &roster,
         &research,
-        &log,
         &mut select_writer,
     );
+    draw_event_log(&ui, &log);
     draw_bottom_bar(&mut ui);
 }
 
@@ -354,262 +349,172 @@ fn draw_top_bar(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_side_panel(
-    ui: &mut egui::Ui,
-    mission: &MissionState,
-    wave: &WaveState,
+fn draw_unit_rail(
+    ui: &egui::Ui,
     player: &PlayerState,
     tactical: &TacticalState,
     roster: &RosterState,
     research: &ResearchState,
-    log: &EventLog,
     select_writer: &mut MessageWriter<SelectSquad>,
 ) {
-    // Roster comes from `RosterState` (includes `LOST` squads whose
-    // entities were despawned); sensor/link data comes from the
-    // `TacticalState` snapshot — neither is recomputed here.
-    egui::Panel::right("mission")
-        .default_size(304.0)
-        .min_size(276.0)
-        .max_size(340.0)
-        .resizable(false)
-        .show_separator_line(false)
-        .frame(theme::side_panel_frame())
+    egui::Area::new(egui::Id::new("unit_rail"))
+        .anchor(Align2::LEFT_TOP, [12.0, 54.0])
+        .order(egui::Order::Middle)
         .show(ui, |ui| {
-            egui::ScrollArea::vertical()
-                .id_salt("side_panel_scroll")
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    let panel_w = ui.available_width();
-
-                    // --- SITUATION ---
-                    theme::section_header(
-                        ui,
-                        "SITUATION",
-                        ACCENT_CYAN,
-                        Some(&format!("W{}/{FINAL_WAVE}", wave.wave)),
-                    );
-                    ui.label(
-                        RichText::new("Hold west of the front line. Survive all hostile waves.")
-                            .size(11.5)
-                            .color(TEXT_SECONDARY),
-                    );
-                    ui.add_space(4.0);
-
-                    // 3 compact KPI stat tiles.
-                    let tile_gap = 6.0;
-                    let tile_w = (panel_w - tile_gap * 2.0) / 3.0;
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = tile_gap;
-                        let friendly_col = if mission.squads_alive == 0 {
-                            ACCENT_RED
-                        } else if mission.squads_alive < mission.squads_total {
-                            ACCENT_AMBER
-                        } else {
-                            ACCENT_GREEN
-                        };
-                        theme::stat_tile(
-                            ui,
-                            "FRIENDLY",
-                            &format!("{}/{}", mission.squads_alive, mission.squads_total),
-                            friendly_col,
-                            tile_w,
-                        );
-                        theme::stat_tile(
-                            ui,
-                            "HOSTILE",
-                            &format!("{}", mission.enemies_alive),
-                            if mission.enemies_alive > 0 {
-                                ACCENT_RED
-                            } else {
-                                TEXT_MUTED
-                            },
-                            tile_w,
-                        );
-                        theme::stat_tile(
-                            ui,
-                            "KILLS",
-                            &format!("{}", mission.kills),
-                            ACCENT_CYAN,
-                            tile_w,
-                        );
-                    });
-
-                    ui.add_space(5.0);
-
-                    // Wave progress rail.
-                    draw_wave_rail(ui, wave);
-
-                    // Active EW Jamming alert banner (live only, from snapshot).
-                    let ew_alive = tactical.ew_count();
-                    if ew_alive > 0 {
-                        ui.add_space(4.0);
-                        theme::card_frame(with_alpha(ACCENT_RED, 28), with_alpha(ACCENT_RED, 140))
-                            .show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        RichText::new("▲").size(11.0).color(ACCENT_RED).strong(),
-                                    );
-                                    ui.label(
-                                        RichText::new(format!("EW JAMMING · {ew_alive} ACTIVE"))
-                                            .size(10.5)
-                                            .strong()
-                                            .color(ACCENT_RED)
-                                            .family(FontFamily::Monospace),
-                                    );
-                                });
-                            });
-                    }
-
-                    ui.add_space(10.0);
-
-                    // --- FORCE ROSTER ---
-                    theme::section_header(
-                        ui,
-                        "FORCE ROSTER",
-                        ACCENT_GREEN,
-                        Some("CLICK TO SELECT"),
-                    );
-                    let link_range = tactical.link_range;
-                    // Entries are already sorted by ID by `update_roster`.
-                    for entry in &roster.entries {
-                        let dead = entry.dead;
+            theme::floating_panel_frame(ACCENT_GREEN).show(ui, |ui| {
+                ui.set_width(44.0);
+                ui.vertical_centered(|ui| {
+                    for entry in roster.entries.iter().filter(|entry| !entry.dead) {
                         let selected = player.selected == Some(entry.entity);
-                        let linked = if entry.kind.has_sensors() {
-                            true
-                        } else {
-                            tactical.linked(entry.position)
+                        let color = unit_color(entry.kind);
+                        let icon = match entry.kind {
+                            UnitKind::Infantry => "♟",
+                            UnitKind::Mortar => "◉",
+                            UnitKind::Artillery => "▰",
                         };
-                        if draw_unit_card(ui, entry, selected, dead, linked, research) && !dead {
+                        let button =
+                            egui::Button::new(RichText::new(icon).size(20.0).strong().color(color))
+                                .min_size(Vec2::splat(34.0))
+                                .fill(if selected { BG_CARD_SELECTED } else { BG_CARD })
+                                .stroke(Stroke::new(
+                                    1.0,
+                                    if selected { ACCENT_CYAN } else { BORDER_SUBTLE },
+                                ));
+                        let response = ui
+                            .add(button)
+                            .on_hover_text(format!("{} · Select unit", entry.name));
+                        if response.clicked() {
                             select_writer.write(SelectSquad(entry.entity));
                         }
-                        ui.add_space(4.0);
+                        ui.add_space(3.0);
                     }
-
-                    ui.add_space(6.0);
-
-                    // --- NETWORK ---
-                    theme::section_header(
-                        ui,
-                        "NETWORK",
-                        ACCENT_CYAN,
-                        Some(&format!("{} HQ", tactical.hq_positions.len())),
-                    );
-                    let jam_pct = if research.jam_immune() {
-                        "100%"
-                    } else if research.jam_resistant() {
-                        "50%"
-                    } else {
-                        "0%"
-                    };
-                    let sensor_str = if research.sensor_range() > 0.0 {
-                        format!("{:.0}m", research.sensor_range())
-                    } else {
-                        "OFF".to_owned()
-                    };
-                    theme::card_frame(BG_CARD, BORDER_SUBTLE).show(ui, |ui| {
-                        egui::Grid::new("net_stats")
-                            .num_columns(2)
-                            .spacing([14.0, 3.0])
-                            .show(ui, |ui| {
-                                net_kv(ui, "LINK RNG", &format!("{:.0}m", link_range), ACCENT_CYAN);
-                                net_kv(
-                                    ui,
-                                    "SENSOR",
-                                    &sensor_str,
-                                    if research.sensor_range() > 0.0 {
-                                        ACCENT_PURPLE
-                                    } else {
-                                        TEXT_MUTED
-                                    },
-                                );
-                                ui.end_row();
-                                net_kv(ui, "JAM RES", jam_pct, ACCENT_GREEN);
-                                net_kv(
-                                    ui,
-                                    "FRONT X",
-                                    &format!(
-                                        "{:.0} ({:.0},{:.0})",
-                                        FRONT_LINE_X, HQ_POS.x, HQ_POS.z
-                                    ),
-                                    ACCENT_AMBER,
-                                );
-                                ui.end_row();
-                            });
-                    });
-
-                    ui.add_space(10.0);
-
-                    // --- EVENT LOG ---
-                    theme::section_header(
-                        ui,
-                        "EVENT LOG",
-                        ACCENT_AMBER,
-                        Some(&format!("{}", log.entries.len())),
-                    );
-                    Frame::new()
-                        .fill(rgba(8, 12, 18, 225))
-                        .corner_radius(CornerRadius::same(7))
-                        .inner_margin(Margin::symmetric(8, 6))
-                        .stroke(Stroke::new(1.0, BORDER_SUBTLE))
-                        .show(ui, |ui| {
-                            egui::ScrollArea::vertical()
-                                .max_height(130.0)
-                                .stick_to_bottom(true)
-                                .id_salt("events")
-                                .show(ui, |ui| {
-                                    if log.entries.is_empty() {
-                                        ui.label(
-                                            RichText::new("No events yet — awaiting contact.")
-                                                .size(10.5)
-                                                .color(TEXT_MUTED)
-                                                .family(FontFamily::Monospace),
-                                        );
-                                    }
-                                    for entry in &log.entries {
-                                        let col = event_color(entry);
-                                        ui.horizontal(|ui| {
-                                            ui.spacing_mut().item_spacing.x = 5.0;
-                                            let (bar, _) = ui.allocate_exact_size(
-                                                Vec2::new(2.0, 12.0),
-                                                Sense::hover(),
-                                            );
-                                            ui.painter().rect_filled(
-                                                bar,
-                                                CornerRadius::same(1),
-                                                col,
-                                            );
-                                            ui.label(
-                                                RichText::new(entry)
-                                                    .size(10.2)
-                                                    .color(col)
-                                                    .family(FontFamily::Monospace),
-                                            );
-                                        });
-                                    }
-                                });
-                        });
                 });
+            });
+        });
+
+    if let Some(entry) = roster
+        .entries
+        .iter()
+        .find(|e| !e.dead && player.selected == Some(e.entity))
+    {
+        let linked = entry.kind.has_sensors() || tactical.linked(entry.position);
+        egui::Area::new(egui::Id::new("selected_unit"))
+            // Rail left margin is 12px. Its outer width is 70px (44px
+            // content + 24px frame margin + 2px stroke), so retain a
+            // 12px gutter before the selected-unit card.
+            .anchor(Align2::LEFT_TOP, [94.0, 54.0])
+            .order(egui::Order::Middle)
+            .show(ui, |ui| {
+                theme::floating_panel_frame(unit_color(entry.kind)).show(ui, |ui| {
+                    ui.set_width(208.0);
+                    ui.label(
+                        RichText::new(entry.name)
+                            .size(12.0)
+                            .strong()
+                            .color(TEXT_PRIMARY),
+                    );
+                    ui.label(
+                        RichText::new(format!(
+                            "{}  ·  {}",
+                            unit_role(entry.kind),
+                            if linked { "LINK OK" } else { "NO LINK" }
+                        ))
+                        .size(9.5)
+                        .color(if entry.dead {
+                            ACCENT_RED
+                        } else if linked {
+                            ACCENT_GREEN
+                        } else {
+                            ACCENT_AMBER
+                        })
+                        .family(FontFamily::Monospace),
+                    );
+                    ui.add_space(4.0);
+                    theme::hp_bar(ui, entry.hp, entry.max_hp, 12.0);
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(format!(
+                            "DMG {}  ·  RNG {:.0}  ·  SPD {:.1}",
+                            entry.kind.damage(research),
+                            entry.kind.attack_range(research),
+                            entry.kind.move_speed(research)
+                        ))
+                        .size(9.5)
+                        .color(TEXT_SECONDARY)
+                        .family(FontFamily::Monospace),
+                    );
+                    let status = if let Some(dest) = entry.destination {
+                        format!("MOVING → {:.0}, {:.0}", dest.x, dest.z)
+                    } else if !linked {
+                        "NO SPOTTER — CANNOT FIRE".to_owned()
+                    } else {
+                        "HOLDING POSITION".to_owned()
+                    };
+                    ui.label(
+                        RichText::new(status)
+                            .size(9.0)
+                            .color(TEXT_MUTED)
+                            .family(FontFamily::Monospace),
+                    );
+                });
+            });
+    }
+}
+
+fn draw_event_log(ui: &egui::Ui, log: &EventLog) {
+    egui::Area::new(egui::Id::new("event_log"))
+        .anchor(Align2::LEFT_BOTTOM, [12.0, -46.0])
+        .order(egui::Order::Middle)
+        .show(ui, |ui| {
+            theme::floating_panel_frame(ACCENT_AMBER).show(ui, |ui| {
+                ui.set_width(350.0);
+                theme::section_header(ui, "EVENT LOG", ACCENT_AMBER, None);
+                egui::ScrollArea::vertical()
+                    .max_height(110.0)
+                    .stick_to_bottom(true)
+                    .id_salt("events")
+                    .show(ui, |ui| {
+                        if log.entries.is_empty() {
+                            ui.label(
+                                RichText::new("No events yet — awaiting contact.")
+                                    .size(10.5)
+                                    .color(TEXT_MUTED)
+                                    .family(FontFamily::Monospace),
+                            );
+                        }
+                        for entry in &log.entries {
+                            let col = event_color(entry);
+                            ui.horizontal(|ui| {
+                                let (bar, _) =
+                                    ui.allocate_exact_size(Vec2::new(2.0, 12.0), Sense::hover());
+                                ui.painter().rect_filled(bar, CornerRadius::same(1), col);
+                                ui.label(
+                                    RichText::new(entry)
+                                        .size(10.2)
+                                        .color(col)
+                                        .family(FontFamily::Monospace),
+                                );
+                            });
+                        }
+                    });
+            });
         });
 }
 
-fn net_kv(ui: &mut egui::Ui, label: &str, value: &str, val_color: Color32) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 5.0;
-        ui.label(
-            RichText::new(label)
-                .size(9.5)
-                .color(TEXT_MUTED)
-                .family(FontFamily::Monospace),
-        );
-        ui.label(
-            RichText::new(value)
-                .size(10.5)
-                .strong()
-                .color(val_color)
-                .family(FontFamily::Monospace),
-        );
-    });
+fn unit_role(kind: UnitKind) -> &'static str {
+    match kind {
+        UnitKind::Infantry => "INFANTRY",
+        UnitKind::Mortar => "MORTAR",
+        UnitKind::Artillery => "ARTILLERY",
+    }
+}
+
+fn unit_color(kind: UnitKind) -> Color32 {
+    match kind {
+        UnitKind::Infantry => ACCENT_CYAN,
+        UnitKind::Mortar => ACCENT_AMBER,
+        UnitKind::Artillery => ACCENT_ORANGE,
+    }
 }
 
 fn event_color(entry: &str) -> Color32 {
@@ -623,205 +528,6 @@ fn event_color(entry: &str) -> Color32 {
     } else {
         TEXT_SECONDARY
     }
-}
-
-fn draw_wave_rail(ui: &mut egui::Ui, wave: &WaveState) {
-    theme::card_frame(BG_CARD, BORDER_SUBTLE).show(ui, |ui| {
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new("WAVES")
-                    .size(9.5)
-                    .strong()
-                    .color(TEXT_MUTED)
-                    .family(FontFamily::Monospace),
-            );
-            ui.add_space(4.0);
-            for w in 1..=FINAL_WAVE {
-                let (fg, bg, border) = if w < wave.wave {
-                    (
-                        ACCENT_GREEN,
-                        with_alpha(ACCENT_GREEN, 30),
-                        with_alpha(ACCENT_GREEN, 120),
-                    )
-                } else if w == wave.wave {
-                    (
-                        ACCENT_AMBER,
-                        with_alpha(ACCENT_AMBER, 34),
-                        with_alpha(ACCENT_AMBER, 160),
-                    )
-                } else {
-                    (TEXT_MUTED, BG_TRACK, BORDER_SUBTLE)
-                };
-                theme::status_pill(ui, &format!("W{w}"), fg, bg, border);
-            }
-            if wave.phase == WavePhase::Cooldown {
-                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(
-                        RichText::new(format!("NEXT {:.1}s", wave.cooldown.max(0.0)))
-                            .size(10.0)
-                            .strong()
-                            .color(ACCENT_AMBER)
-                            .family(FontFamily::Monospace),
-                    );
-                });
-            }
-        });
-        if wave.phase == WavePhase::Cooldown {
-            ui.add_space(4.0);
-            let frac = (1.0 - (wave.cooldown / WAVE_COOLDOWN)).clamp(0.0, 1.0);
-            let (rect, _) =
-                ui.allocate_exact_size(Vec2::new(ui.available_width(), 4.0), Sense::hover());
-            ui.painter()
-                .rect_filled(rect, CornerRadius::same(2), BG_TRACK);
-            ui.painter().rect_filled(
-                Rect::from_min_size(rect.min, Vec2::new(rect.width() * frac, rect.height())),
-                CornerRadius::same(2),
-                ACCENT_AMBER,
-            );
-        }
-    });
-}
-
-fn draw_unit_card(
-    ui: &mut egui::Ui,
-    entry: &super::tactical::RosterEntry,
-    selected: bool,
-    dead: bool,
-    linked: bool,
-    research: &ResearchState,
-) -> bool {
-    let (role_short, role_color) = match entry.kind {
-        UnitKind::Infantry => ("INF", ACCENT_CYAN),
-        UnitKind::Mortar => ("MRT", ACCENT_AMBER),
-        UnitKind::Artillery => ("ART", ACCENT_ORANGE),
-    };
-
-    let fill = if dead {
-        rgba(16, 20, 28, 175)
-    } else if selected {
-        BG_CARD_SELECTED
-    } else {
-        BG_CARD
-    };
-    let border = if selected && !dead {
-        with_alpha(ACCENT_CYAN, 200)
-    } else if !dead && !linked {
-        with_alpha(ACCENT_AMBER, 130)
-    } else {
-        BORDER_SUBTLE
-    };
-
-    let inner = theme::card_frame(fill, border).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        // Header row: role badge + name + status badge.
-        ui.horizontal(|ui| {
-            let role_col = if dead { TEXT_MUTED } else { role_color };
-            theme::status_pill(
-                ui,
-                role_short,
-                role_col,
-                with_alpha(role_col, 28),
-                with_alpha(role_col, 100),
-            );
-            ui.label(
-                RichText::new(entry.name)
-                    .size(12.0)
-                    .strong()
-                    .color(if dead { TEXT_MUTED } else { TEXT_PRIMARY }),
-            );
-            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                if dead {
-                    theme::status_pill(
-                        ui,
-                        "LOST",
-                        ACCENT_RED,
-                        with_alpha(ACCENT_RED, 28),
-                        with_alpha(ACCENT_RED, 110),
-                    );
-                } else if selected {
-                    theme::status_pill(
-                        ui,
-                        "SEL",
-                        ACCENT_CYAN,
-                        with_alpha(ACCENT_CYAN, 36),
-                        with_alpha(ACCENT_CYAN, 160),
-                    );
-                } else if !entry.kind.has_sensors() {
-                    if linked {
-                        theme::status_pill(
-                            ui,
-                            "LINK OK",
-                            ACCENT_GREEN,
-                            with_alpha(ACCENT_GREEN, 24),
-                            with_alpha(ACCENT_GREEN, 90),
-                        );
-                    } else {
-                        theme::status_pill(
-                            ui,
-                            "NO LINK",
-                            ACCENT_AMBER,
-                            with_alpha(ACCENT_AMBER, 30),
-                            with_alpha(ACCENT_AMBER, 130),
-                        );
-                    }
-                }
-            });
-        });
-
-        ui.add_space(4.0);
-        theme::hp_bar(ui, entry.hp, entry.max_hp, 12.0);
-
-        if !dead {
-            ui.add_space(3.0);
-            ui.label(
-                RichText::new(format!(
-                    "DMG {}  ·  RNG {:.0}  ·  SPD {:.1}",
-                    entry.kind.damage(research),
-                    entry.kind.attack_range(research),
-                    entry.kind.move_speed(research),
-                ))
-                .size(9.8)
-                .color(TEXT_SECONDARY)
-                .family(FontFamily::Monospace),
-            );
-            let (status_text, status_color) = if let Some(dest) = entry.destination {
-                (
-                    format!("→ MOVE ({:.0}, {:.0})", dest.x, dest.z),
-                    ACCENT_CYAN,
-                )
-            } else if !entry.kind.has_sensors() && !linked {
-                ("NO SPOTTER — CANNOT FIRE".to_owned(), ACCENT_AMBER)
-            } else {
-                ("HOLDING POSITION".to_owned(), TEXT_MUTED)
-            };
-            ui.label(
-                RichText::new(status_text)
-                    .size(9.2)
-                    .color(status_color)
-                    .family(FontFamily::Monospace),
-            );
-        }
-    });
-
-    if dead {
-        return false;
-    }
-    let resp = ui
-        .interact(
-            inner.response.rect,
-            egui::Id::new(("unit_card", entry.id)),
-            Sense::click(),
-        )
-        .on_hover_cursor(egui::CursorIcon::PointingHand);
-    if resp.hovered() && !selected {
-        ui.painter().rect_stroke(
-            inner.response.rect,
-            CornerRadius::same(8),
-            Stroke::new(1.0, with_alpha(ACCENT_CYAN, 110)),
-            StrokeKind::Inside,
-        );
-    }
-    resp.clicked()
 }
 
 fn draw_bottom_bar(ui: &mut egui::Ui) {
