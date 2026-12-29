@@ -9,6 +9,7 @@
 
 use bevy::camera::ScalingMode;
 use bevy::prelude::*;
+use bevy::window::PrimaryWindow;
 
 /// True isometric pitch above the horizon: `arcsin(1 / sqrt(3))` ≈ 35.264°.
 pub const ISOMETRIC_PITCH_RAD: f32 = 0.615_479_7;
@@ -107,7 +108,7 @@ pub fn camera_control(
     mut rig: ResMut<CameraRig>,
     keyboard: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
-    windows: Query<&Window>,
+    window: Single<&Window, With<PrimaryWindow>>,
     mut scroll: MessageReader<bevy::input::mouse::MouseWheel>,
     time: Res<Time>,
     terrain: Res<super::terrain::TerrainData>,
@@ -137,15 +138,9 @@ pub fn camera_control(
     }
 
     // Middle-button drag pan scaled directly by orthographic viewport height.
-    let win_h = windows
-        .iter()
-        .next()
-        .map(|w| w.height().max(1.0))
-        .unwrap_or(900.0);
+    let win_h = window.height().max(1.0);
     if mouse.pressed(MouseButton::Middle) {
-        if let Some(window) = windows.iter().next()
-            && let Some(cursor) = window.cursor_position()
-        {
+        if let Some(cursor) = window.cursor_position() {
             if let Some(prev) = rig.last_cursor {
                 let delta = cursor - prev;
                 let world_per_px = rig.zoom / win_h;

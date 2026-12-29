@@ -260,13 +260,18 @@ fn handle_speed(mut time: ResMut<Time<Virtual>>, mut messages: MessageReader<Set
     }
 }
 
-/// Apply a `ToggleSigint` message.
+/// Apply a `ToggleSigint` message (gated on `EW_SENSORS` research).
 fn handle_sigint_toggle(
+    research: Res<research::ResearchState>,
     mut state: ResMut<sigint::SigintState>,
     mut messages: MessageReader<ToggleSigint>,
 ) {
     for _ in messages.read() {
-        state.open = !state.open;
+        if research.level(research::EW_SENSORS) > 0 {
+            state.open = !state.open;
+        } else {
+            state.open = false;
+        }
     }
 }
 

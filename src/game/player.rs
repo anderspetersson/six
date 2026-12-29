@@ -7,6 +7,7 @@ use super::research::ResearchState;
 use super::terrain::TerrainData;
 use super::world::{MAP_EXTENT, Squad};
 use bevy::prelude::*;
+use bevy::window::PrimaryWindow;
 
 #[derive(Resource, Default)]
 pub struct PlayerState {
@@ -60,7 +61,7 @@ pub fn handle_input(
     egui_wants: Option<Res<bevy_egui::input::EguiWantsInput>>,
     mouse: Res<ButtonInput<MouseButton>>,
     keyboard: Res<ButtonInput<KeyCode>>,
-    windows: Query<&Window>,
+    window: Single<&Window, With<PrimaryWindow>>,
     cameras: Query<(&Camera, &GlobalTransform)>,
     terrain: Res<TerrainData>,
     // `Without<Dead>` excludes dead squads (no `hp > 0` checks);
@@ -89,9 +90,6 @@ pub fn handle_input(
     if !mouse.just_pressed(MouseButton::Left) {
         return;
     }
-    let Some(window) = windows.iter().next() else {
-        return;
-    };
     let Some(cursor) = window.cursor_position() else {
         return;
     };

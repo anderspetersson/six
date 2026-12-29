@@ -381,14 +381,19 @@ pub fn setup_terrain(
     commands.insert_resource(data);
 }
 
-/// Lift every `GroundAnchored` entity onto the generated terrain/water surface.
+/// Lift moving (or newly spawned) `GroundAnchored` entities onto the
+/// generated terrain/water surface. Static entities are skipped after
+/// initial anchoring because of `Changed<Transform>` and the epsilon guard.
 pub fn anchor_to_terrain(
     terrain: Res<TerrainData>,
-    mut entities: Query<(&GroundAnchored, &mut Transform)>,
+    mut entities: Query<(&GroundAnchored, &mut Transform), Changed<Transform>>,
 ) {
     for (anchored, mut transform) in entities.iter_mut() {
-        let y = terrain.surface_y(transform.translation.x, transform.translation.z);
-        transform.translation.y = y + anchored.offset;
+        let target_y =
+            terrain.surface_y(transform.translation.x, transform.translation.z) + anchored.offset;
+        if (transform.translation.y - target_y).abs() > 1e-4 {
+            transform.translation.y = target_y;
+        }
     }
 }
 

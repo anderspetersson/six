@@ -194,9 +194,6 @@ pub fn manage_waves(
         }
         return;
     }
-    if wave.cooldown == f32::MAX {
-        return;
-    } // final wave cleared
     wave.cooldown -= (1.0 / TICK_HZ) as f32;
     if wave.cooldown <= 0.0 {
         wave.wave += 1;
@@ -233,8 +230,9 @@ pub fn enemy_ai(
     if targets.is_empty() {
         return;
     }
-    let positions: Vec<Vec3> = enemies.iter().map(|(_, _, t)| t.translation).collect();
-    for (_ent, enemy, mut transform) in enemies.iter_mut() {
+    let positions: Vec<(Entity, Vec3)> =
+        enemies.iter().map(|(e, _, t)| (e, t.translation)).collect();
+    for (ent, enemy, mut transform) in enemies.iter_mut() {
         // Movement is XZ-only: Y is set by `anchor_to_terrain`.
         let mut best_dist = f32::MAX;
         let mut best_pos = None;
@@ -256,8 +254,8 @@ pub fn enemy_ai(
         .normalize_or_zero();
         // Separation: push away from neighbouring enemies within 3 units.
         let mut sep = Vec3::ZERO;
-        for p in positions.iter() {
-            if *p == transform.translation {
+        for (other_ent, p) in positions.iter() {
+            if *other_ent == ent {
                 continue;
             }
             let dx = transform.translation.x - p.x;

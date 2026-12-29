@@ -9,6 +9,7 @@
 //! picture). Detection is pure: an enemy is reported iff some live squad
 //! is within `ResearchState::sensor_range` of it.
 
+use super::research::{EW_SENSORS, ResearchState};
 use super::terrain::TerrainData;
 use bevy::prelude::*;
 
@@ -91,9 +92,17 @@ pub fn detect_emitters(
     reports
 }
 
-pub fn toggle_sigint_view(keyboard: Res<ButtonInput<KeyCode>>, mut state: ResMut<SigintState>) {
+pub fn toggle_sigint_view(
+    keyboard: Res<ButtonInput<KeyCode>>,
+    research: Res<ResearchState>,
+    mut state: ResMut<SigintState>,
+) {
     if keyboard.just_pressed(KeyCode::KeyV) {
-        state.open = !state.open;
+        if research.level(EW_SENSORS) > 0 {
+            state.open = !state.open;
+        } else {
+            state.open = false;
+        }
     }
 }
 
@@ -240,5 +249,31 @@ mod tests {
         assert_eq!(reports[1].signal_dbm, signal_dbm(12.0, true));
         // Nothing detected with no sensor range.
         assert!(detect_emitters(&squads, &enemies, 0.0).is_empty());
+    }
+
+    #[test]
+    fn toggle_sigint_gated_on_ew_sensors() {
+        let mut world = World::new();
+        let mut keys = ButtonInput::<KeyCode>::default();
+        keys.press(KeyCode::KeyV);
+        world.insert_resource(keys);
+        world.init_resource::<ResearchState>();
+        world.init_resource::<SigintState>();
+
+        let mut schedule = Schedule::default();
+        schedule.add_systems(toggle_sigint_view);
+
+        // Without EW_SENSORS researched, pressing V keeps SIGINT closed.
+        schedule.run(&mut world);
+        assert!(!world.resource::<SigintState>().open);
+
+        // Once researched, pressing V opens it.
+        world.resource_mut::<ResearchState>().comms[EW_SENSORS] = 1;
+        world.resource_mut::<ButtonInput<KeyCode>>().reset_all();
+        world
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::KeyV);
+        schedule.run(&mut world);
+        assert!(world.resource::<SigintState>().open);
     }
 }

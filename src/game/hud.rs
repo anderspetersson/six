@@ -724,7 +724,7 @@ fn draw_wave_rail(ui: &mut egui::Ui, wave: &WaveState) {
                 };
                 theme::status_pill(ui, &format!("W{w}"), fg, bg, border);
             }
-            if wave.phase == WavePhase::Cooldown && wave.cooldown < f32::MAX {
+            if wave.phase == WavePhase::Cooldown {
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                     ui.label(
                         RichText::new(format!("NEXT {:.1}s", wave.cooldown.max(0.0)))
@@ -736,7 +736,7 @@ fn draw_wave_rail(ui: &mut egui::Ui, wave: &WaveState) {
                 });
             }
         });
-        if wave.phase == WavePhase::Cooldown && wave.cooldown < f32::MAX {
+        if wave.phase == WavePhase::Cooldown {
             ui.add_space(4.0);
             let frac = (1.0 - (wave.cooldown / WAVE_COOLDOWN)).clamp(0.0, 1.0);
             let (rect, _) =
