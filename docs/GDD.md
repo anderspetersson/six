@@ -36,39 +36,32 @@
 
 ## 3. Gameplay Loop
 
-The same escalation runs one level down: a squad makes first contact with no way to share it, and the only way to build better communications is to survive contact and spend what you earn on it.
+The player begins with the HQ and no fielded units. Income arrives automatically while the mission runs and is split between research and production; the player adjusts that split and chooses what to buy.
 
 <!---
 -1: Friendly units observe an attacking enemy.
 -2: Friendly units cant communicate so when one unit see the enemy it can not tell other friendly units about it.
 -3: Friendly units can either shout, run to the other friendly units or engage the enemy by themself.
--4: If friendly units survive, they earn XP
--5: XP can be used to research better communications
+-4: Income is split between research and production budgets
+-5: Research funds buy communications upgrades; production funds buy units
 -6: When a tech is researched a unit can be equiped with the tech, gaining other ways to communicate.
 -7: After a cooldown the enemy attacks again and is leveling up, some level they gains EW abilities.
 -->
 
 ```mermaid
 graph TD
-    A["Enemy attacks: a friendly unit observes the attacker"]
-    A --> B["No comms: the spotter cannot tell the other friendly units"]
-    B --> C{"How to respond?"}
-    C -- "Shout" --> D["Warn only units within voice range"]
-    C -- "Run" --> E["Carry the warning on foot to the other units"]
-    C -- "Engage" --> F["Fight the enemy alone"]
-    D --> G{"Survive?"}
-    E --> G
-    F --> G
-    G -- "no" --> H["Unit lost"]
-    G -- "yes" --> I["Earn XP"]
-    I --> J["Spend XP to research better communications"]
-    J --> K["Equip a unit with the new tech: new ways to communicate"]
-    K --> L["Cooldown: the enemy attacks again, leveled up"]
-    H --> L
-    L --> M{"Enemy level threshold?"}
-    M -- "reached" --> N["Enemy gains EW abilities: jamming and degradation"]
-    M -- "not yet" --> A
-    N --> A
+    A["Automatic income tick"] --> B{"Allocate income"}
+    B -->|Research share| C["Research budget"]
+    B -->|Production share| D["Production budget"]
+    C --> E["Buy global communications research"]
+    D --> F["Order infantry, mortar, or artillery"]
+    F --> G["Production cooldown"]
+    G --> H["Unit deploys at HQ"]
+    H --> I["Units defend against enemy waves"]
+    I --> J{"All units lost?"}
+    J -->|yes| K["Mission failed"]
+    J -->|no| L["Wave cooldown; enemy grows stronger"]
+    L --> A
 ```
 
 ### The map — NATO eastern flank (issue #3)
@@ -78,20 +71,20 @@ The map is a recognizable eastern flank, rendered in the same low-poly style (§
 - **Orientation:** east is +X, north is -Z (the camera sits south, looking north). The front line runs north-south at `x = 18` (`FRONT_LINE_X` in `world.rs`); NATO territory is west of it, hostile territory east. The ground is split at the line — sage NATO ground west, darker hostile ground east — and the line itself is marked with an amber line and posts.
 - **Geography:** the **Baltic Sea** occupies the north-west, and the **Vistula** runs north-south through the map (both drawn as raised blue planes). Patchwork fields, hedgerows, trees, and supply roads fill the rest.
 - **Named places** come from the streamed background map itself (Warsaw, Gdansk by the Baltic Sea, Poznan, Wroclaw, …); there are no `MapFeature` markers or HUD place list — the tactical overlay only draws the front line, HQ, units and decorations as icons (issue #12).
-- **Gameplay consequence:** HQ and all squad starting positions are west of the front line, and every enemy wave spawns in a column down the east edge, moving west — the mission is literally defending the flank: hold west of the line and keep at least one squad alive.
+- **Gameplay consequence:** the HQ is west of the front line, and every enemy wave spawns in a column down the east edge, moving west. Purchased units deploy at the HQ and defend the flank.
 
 ### Moment-to-moment (seconds–minutes)
-The escalation loop's atomic cycle, replayed every encounter: a friendly unit makes first contact with the attacker, and with no comms the spotter cannot share what it saw. You choose how the warning travels — **shout** (only units within voice range hear it), **run** (carry the warning on foot to the other units), or **engage** the enemy alone. Then it survives, and surviving earns XP to spend on better communications.
+Income ticks in automatically during play. The player chooses how much goes to research and how much goes to production, then buys global communications upgrades or orders a unit. Production takes a short cooldown before the unit deploys at the HQ.
 
-Feedback is immediate and legible: voice range and link quality are visible on the world overlay, and the unit that just survived is clearly the one that earned the XP.
+Feedback is immediate and legible: both money buckets, their allocation, purchase costs, and the production cooldown remain visible in the HUD.
 
 ### Mission loop (15–30 min)
-A mission is a sequence of these cycles under one escalation rule: after a **cooldown**, the enemy attacks again, leveled up — and at a level threshold it gains **EW abilities** (jamming and degradation fields). XP from the wave's survivors is spent during the fight or between waves on the **research tree** (§7), then the researched tech is **equipped onto units**, which is what grants them new ways to communicate — the only way to widen the net against a smarter enemy.
+A mission is a sequence of escalating waves. After a **cooldown**, the enemy attacks again, leveled up — and at a level threshold it gains **EW abilities** (jamming and degradation fields). The research budget buys upgrades from the **research tree** (§7), which apply globally to the battalion.
 
 Mission outcome follows the survival rule: friendly units surviving the enemy wave is success; losing all friendly units fails the operation. The after-action review shows which unit was lost, which contact went unshared, and which research was affordable at the time.
 
 ### Campaign loop (hours)
-The same loop runs one level up. Each mission's survivors and earned XP build the battalion's communications; the campaign is the sequence of escalating enemy waves, research spend, and equipping that keeps the net one step ahead of the enemy's EW. Campaign success earns budget and reputation, and HQ **unlocks new service contracts** (the progression spine):
+The same loop runs one level up. Automatic income and research spend build the battalion's communications; the campaign is the sequence of escalating enemy waves and unit production that keeps the force one step ahead of enemy EW. Campaign success earns budget and reputation, and HQ **unlocks new service contracts** (the progression spine):
 
 | Phase | Services demanded | New pressure |
 |---|---|---|
@@ -101,7 +94,7 @@ The same loop runs one level up. Each mission's survivors and earned XP build th
 | 4. Contested spectrum | + Frequency hopping, anti-jam, redundant routes | Enemy EW, spectrum allocation puzzles |
 | 5. Networked brigade | + Secure nets, QoS policy, cyber hardening | Everything at once; prioritize or lose |
 
-Between missions: spend earned XP on the research tree (§7), equip researched tech onto units, and review the after-action report — which unit was lost, which contact went unshared, which research was affordable at the time. Teaching, not just scoring.
+Between missions: spend the research budget on the tree (§7), order units for production, and review the after-action report — which unit was lost, which contact went unshared, and which research was affordable at the time. Teaching, not just scoring.
 
 ### Fail & win states
 - **Mission:** Friendly units survive a enemy wave → success tier. All friendly units dies → operation fails.
@@ -137,7 +130,7 @@ Applied here:
 |---|---|---|
 | M0 — Prototype | NATO eastern-flank map (front line, HQ west, enemy entry from the east), 2–3 squads, no enemy AI. |
 | M1 — Prototype | 1 mission, 2-3 squads, one enemy AI, full HUD + overlay |  |
-| M2 — Research tree | 1 mission, research tree, XP earned, procurement |
+| M2 — Research and production | 1 mission, automatic income, adjustable budgets, research purchases, and unit production |
 | M3 — Evolved enemy | The enemy gets harder and harder to beat, gains EW abilities |
 
 ---

@@ -4,7 +4,7 @@
 //! hairline slate dividers, crisp typography hierarchy, and semantic accents:
 //! - Cyan (`ACCENT_CYAN`): NATO / selection / active controls
 //! - Green (`ACCENT_GREEN`): healthy / linked / owned / victory
-//! - Amber (`ACCENT_AMBER`): XP / waves / front line / caution
+//! - Amber (`ACCENT_AMBER`): research funds / waves / front line / caution
 //! - Red (`ACCENT_RED`): hostile / EW jamming / lost / critical HP / defeat
 //! - Purple (`ACCENT_PURPLE`): SIGINT / EW sensors
 

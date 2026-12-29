@@ -367,7 +367,7 @@ pub fn can_engage_enemy(
 ///   their own attack range when communicating with a sensor-capable unit
 ///   within `link_range` that has sensor range to the enemy.
 ///
-/// Shared contacts deal +1 damage. Kills grant XP and spawn feedback
+/// Shared contacts deal +1 damage. Kills spawn feedback
 /// bursts. When a unit's `Health` reaches zero it is marked `Dead`
 /// (and `despawn_dead` removes it); this system never despawns directly.
 /// All positions and ranges come from the `TacticalState` snapshot
@@ -378,7 +378,7 @@ pub fn resolve_combat(
     mut commands: Commands,
     mut mission: ResMut<super::MissionState>,
     mut log: ResMut<super::EventLog>,
-    mut research: ResMut<ResearchState>,
+    research: Res<ResearchState>,
     effect_assets: Res<super::effects::EffectAssets>,
     tactical: Res<super::tactical::TacticalState>,
     mut enemies: Query<
@@ -452,7 +452,6 @@ pub fn resolve_combat(
         );
         if enemy_health.hp <= 0 {
             commands.entity(eent).insert(Dead);
-            research.grant_xp(super::research::XP_PER_KILL);
             mission.kills += 1;
             super::effects::spawn_burst(
                 &mut commands,
@@ -460,11 +459,7 @@ pub fn resolve_combat(
                 et.translation,
                 effect_assets.burst_enemy.clone(),
             );
-            log.push(format!(
-                "{} destroyed an enemy (+{} XP)",
-                squad.name,
-                super::research::XP_PER_KILL
-            ));
+            log.push(format!("{} destroyed an enemy", squad.name));
         }
     }
 

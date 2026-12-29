@@ -3,6 +3,7 @@
 //!   SIGINT, and Research controls.
 //! - Left unit rail with clickable unit icons and selected-unit details,
 //!   plus a bottom-left color-coded event log.
+//! - Persistent right-side unit production panel and top-bar income controls.
 //! - Bottom control bar: compact keycap shortcut badges.
 //! - Centered Research Tree modal over a dimmed scrim with 2×3 card grid
 //!   and connected sequential Services pipeline.
@@ -10,12 +11,13 @@
 //! - Dramatic mission outcome modal card on Victory / Defeat.
 
 use bevy::prelude::*;
-use bevy_egui::EguiContexts;
 use bevy_egui::egui::{
     self, Align, Align2, Color32, CornerRadius, FontFamily, Frame, Margin, RichText, Sense, Stroke,
     UiBuilder, Vec2,
 };
+use bevy_egui::{EguiContexts, EguiTextureHandle};
 
+use super::economy::{self, EconomyState};
 use super::enemy::{FINAL_WAVE, WavePhase, WaveState};
 use super::player::PlayerState;
 use super::research::{self, ResearchState};
@@ -24,9 +26,9 @@ use super::tactical::{RosterState, TacticalState};
 use super::theme::{self, *};
 use super::world::UnitKind;
 use super::{
-    BuyCommsUpgrade, BuyService, EventLog, GameScreen, MapId, MapSelection, MissionState,
-    MissionStatus, RestartMission, SelectSquad, SetSpeed, TogglePause, ToggleResearchModal,
-    ToggleSigint,
+    BuyCommsUpgrade, BuyService, BuyUnit, EventLog, GameScreen, MapId, MapSelection, MissionState,
+    MissionStatus, RestartMission, SelectSquad, SetBudgetSplit, SetSpeed, ToggleBudgetPopup,
+    TogglePause, ToggleResearchModal, ToggleSigint,
 };
 
 #[allow(clippy::too_many_arguments)]
@@ -41,6 +43,9 @@ pub fn hud_top_bar(
     sigint: Res<SigintState>,
     wave: Res<WaveState>,
     research: Res<ResearchState>,
+    economy: Res<EconomyState>,
+    mut budget_toggle_writer: MessageWriter<ToggleBudgetPopup>,
+    mut budget_writer: MessageWriter<SetBudgetSplit>,
 ) {
     if *screen.get() == GameScreen::MainMenu {
         return;
@@ -67,6 +72,9 @@ pub fn hud_top_bar(
         &wave,
         &sigint,
         &research,
+        &economy,
+        &mut budget_toggle_writer,
+        &mut budget_writer,
         &mut pause_writer,
         &mut speed_writer,
         &mut sigint_writer,
@@ -84,10 +92,18 @@ pub fn hud_side_panel(
     research: Res<ResearchState>,
     tactical: Res<TacticalState>,
     roster: Res<RosterState>,
+    icons: Res<super::icons::IconSet>,
 ) {
     if *screen.get() == GameScreen::MainMenu {
         return;
     }
+    let unit_icons = UnitUiIcons {
+        infantry: std::array::from_fn(|i| {
+            contexts.add_image(EguiTextureHandle::Weak(icons.infantry_icons[i].id()))
+        }),
+        mortar: contexts.add_image(EguiTextureHandle::Weak(icons.mortar_icon.id())),
+        artillery: contexts.add_image(EguiTextureHandle::Weak(icons.artillery_icon.id())),
+    };
     let Ok(ctx) = contexts.ctx_mut() else {
         return;
     };
@@ -104,10 +120,85 @@ pub fn hud_side_panel(
         &tactical,
         &roster,
         &research,
+        unit_icons,
         &mut select_writer,
     );
     draw_event_log(&ui, &log);
     draw_bottom_bar(&mut ui);
+}
+
+pub fn hud_production_panel(
+    mut contexts: EguiContexts,
+    screen: Res<State<GameScreen>>,
+    economy: Res<EconomyState>,
+    icons: Res<super::icons::IconSet>,
+    mut buy_writer: MessageWriter<BuyUnit>,
+) {
+    if *screen.get() == GameScreen::MainMenu {
+        return;
+    }
+    let unit_icons = UnitUiIcons {
+        infantry: std::array::from_fn(|i| {
+            contexts.add_image(EguiTextureHandle::Weak(icons.infantry_icons[i].id()))
+        }),
+        mortar: contexts.add_image(EguiTextureHandle::Weak(icons.mortar_icon.id())),
+        artillery: contexts.add_image(EguiTextureHandle::Weak(icons.artillery_icon.id())),
+    };
+    let Ok(ctx) = contexts.ctx_mut() else {
+        return;
+    };
+    let viewport = ctx.viewport_rect();
+    let ui = egui::Ui::new(
+        ctx.clone(),
+        "main".into(),
+        UiBuilder::new().max_rect(viewport),
+    );
+    egui::Area::new(egui::Id::new("unit_production"))
+        .anchor(Align2::RIGHT_TOP, [-12.0, 54.0])
+        .order(egui::Order::Middle)
+        .constrain_to(viewport)
+        .show(&ui, |ui| {
+            theme::floating_panel_frame(ACCENT_GREEN).show(ui, |ui| {
+                ui.set_width(232.0);
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label(
+                            RichText::new("UNIT PRODUCTION")
+                                .size(11.0)
+                                .strong()
+                                .color(TEXT_PRIMARY)
+                                .family(FontFamily::Monospace),
+                        );
+                        ui.label(
+                            RichText::new(format!(
+                                "${:.0} AVAILABLE  ·  DEPLOYS AT HQ",
+                                economy.production_funds.floor()
+                            ))
+                            .size(9.0)
+                            .color(TEXT_MUTED)
+                            .family(FontFamily::Monospace),
+                        );
+                    });
+                });
+                ui.add_space(8.0);
+                for kind in [UnitKind::Infantry, UnitKind::Mortar, UnitKind::Artillery] {
+                    production_row(ui, kind, unit_icons, &economy, &mut buy_writer);
+                }
+                if let Some(order) = economy.pending {
+                    theme::status_pill(
+                        ui,
+                        &format!(
+                            "BUILDING {}  ·  {:.1}s",
+                            order.kind.label().to_uppercase(),
+                            order.remaining_seconds.max(0.0)
+                        ),
+                        ACCENT_AMBER,
+                        with_alpha(ACCENT_AMBER, 24),
+                        with_alpha(ACCENT_AMBER, 110),
+                    );
+                }
+            });
+        });
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -124,6 +215,7 @@ pub fn hud_panels(
     mut buy_service_writer: MessageWriter<BuyService>,
     sigint: Res<SigintState>,
     research: Res<ResearchState>,
+    economy: Res<EconomyState>,
     tactical: Res<TacticalState>,
     status: Res<State<MissionStatus>>,
     mut exit_writer: MessageWriter<AppExit>,
@@ -190,6 +282,7 @@ pub fn hud_panels(
                     research_modal(
                         ui,
                         &research,
+                        &economy,
                         &mut buy_comms_writer,
                         &mut buy_service_writer,
                         &mut research_writer,
@@ -200,7 +293,7 @@ pub fn hud_panels(
 
     // Mission outcome overlay.
     if *status.get() != MissionStatus::InProgress {
-        draw_outcome_modal(ctx, &ui, &mission, &research, &status, &mut restart_writer);
+        draw_outcome_modal(ctx, &ui, &mission, &economy, &status, &mut restart_writer);
     }
 
     if *screen.get() != GameScreen::Playing {
@@ -224,6 +317,9 @@ fn draw_top_bar(
     wave: &WaveState,
     sigint: &SigintState,
     research: &ResearchState,
+    economy: &EconomyState,
+    budget_toggle_writer: &mut MessageWriter<ToggleBudgetPopup>,
+    budget_writer: &mut MessageWriter<SetBudgetSplit>,
     pause_writer: &mut MessageWriter<TogglePause>,
     speed_writer: &mut MessageWriter<SetSpeed>,
     sigint_writer: &mut MessageWriter<ToggleSigint>,
@@ -239,6 +335,22 @@ fn draw_top_bar(
         .frame(theme::top_bar_frame())
         .show(ui, |ui| {
             ui.horizontal(|ui| {
+                let money_label = format!(
+                    "FUNDS  ${:.0}",
+                    economy.research_funds + economy.production_funds
+                );
+                let money_button = theme::action_button(
+                    ui,
+                    money_label,
+                    ACCENT_GREEN,
+                    economy.budget_popup_open,
+                    Vec2::new(120.0, 24.0),
+                )
+                .on_hover_text("Open income split controls");
+                if money_button.clicked() {
+                    budget_toggle_writer.write(ToggleBudgetPopup);
+                }
+
                 let running = *screen == GameScreen::Playing;
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                     let pause_icon = if running { "Ⅱ" } else { "▶" };
@@ -289,8 +401,9 @@ fn draw_top_bar(
                             });
                         });
 
-                    // Research button with inline XP badge.
-                    let research_label = format!("RESEARCH [T]  {} XP", research.xp);
+                    // Research button shows the available research budget.
+                    let research_label =
+                        format!("RESEARCH [T]  ${:.0}", economy.research_funds.floor());
                     if theme::action_button(
                         ui,
                         research_label,
@@ -336,6 +449,65 @@ fn draw_top_bar(
                 ACCENT_AMBER,
             );
         });
+
+    if economy.budget_popup_open {
+        egui::Area::new(egui::Id::new("budget_split_popup"))
+            .anchor(Align2::LEFT_TOP, [12.0, 48.0])
+            .order(egui::Order::Foreground)
+            .show(ui, |ui| {
+                theme::floating_panel_frame(ACCENT_GREEN).show(ui, |ui| {
+                    ui.set_width(254.0);
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("INCOME ALLOCATION")
+                                .size(11.0)
+                                .strong()
+                                .color(TEXT_PRIMARY)
+                                .family(FontFamily::Monospace),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                            if ui.small_button("×").clicked() {
+                                budget_toggle_writer.write(ToggleBudgetPopup);
+                            }
+                        });
+                    });
+                    ui.add_space(5.0);
+                    ui.label(
+                        RichText::new("Split automatic income between production and research.")
+                            .size(9.0)
+                            .color(TEXT_MUTED),
+                    );
+                    ui.add_space(7.0);
+                    let mut production_percent = economy.production_percent;
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(format!("PRODUCTION  {}%", production_percent))
+                                .size(10.0)
+                                .strong()
+                                .color(ACCENT_GREEN)
+                                .family(FontFamily::Monospace),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                            ui.label(
+                                RichText::new(format!("RESEARCH  {}%", 100 - production_percent))
+                                    .size(10.0)
+                                    .strong()
+                                    .color(ACCENT_CYAN)
+                                    .family(FontFamily::Monospace),
+                            );
+                        });
+                    });
+                    let slider = ui.add(
+                        egui::Slider::new(&mut production_percent, 0..=100)
+                            .show_value(false)
+                            .trailing_fill(true),
+                    );
+                    if slider.changed() {
+                        budget_writer.write(SetBudgetSplit(production_percent));
+                    }
+                });
+            });
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -345,110 +517,226 @@ fn draw_unit_rail(
     tactical: &TacticalState,
     roster: &RosterState,
     research: &ResearchState,
+    icons: UnitUiIcons,
     select_writer: &mut MessageWriter<SelectSquad>,
 ) {
+    let panel_height = (ui.max_rect().height() - 190.0).clamp(180.0, 320.0);
     egui::Area::new(egui::Id::new("unit_rail"))
         .anchor(Align2::LEFT_TOP, [12.0, 54.0])
         .order(egui::Order::Middle)
         .show(ui, |ui| {
             theme::floating_panel_frame(ACCENT_GREEN).show(ui, |ui| {
-                ui.set_width(44.0);
-                ui.vertical_centered(|ui| {
-                    for entry in roster.entries.iter().filter(|entry| !entry.dead) {
-                        let selected = player.selected == Some(entry.entity);
-                        let color = unit_color(entry.kind);
-                        let icon = match entry.kind {
-                            UnitKind::Infantry => "♟",
-                            UnitKind::Mortar => "◉",
-                            UnitKind::Artillery => "▰",
-                        };
-                        let button =
-                            egui::Button::new(RichText::new(icon).size(20.0).strong().color(color))
-                                .min_size(Vec2::splat(34.0))
-                                .fill(if selected { BG_CARD_SELECTED } else { BG_CARD })
-                                .stroke(Stroke::new(
-                                    1.0,
-                                    if selected { ACCENT_CYAN } else { BORDER_SUBTLE },
-                                ));
-                        let response = ui
-                            .add(button)
-                            .on_hover_text(format!("{} · Select unit", entry.name));
-                        if response.clicked() {
-                            select_writer.write(SelectSquad(entry.entity));
+                ui.set_width(232.0);
+                egui::ScrollArea::vertical()
+                    .max_height(panel_height)
+                    .id_salt("friendly_force")
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("FRIENDLY FORCE")
+                                    .size(10.5)
+                                    .strong()
+                                    .color(TEXT_SECONDARY)
+                                    .family(FontFamily::Monospace),
+                            );
+                            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                theme::status_pill(
+                                    ui,
+                                    &format!(
+                                        "{} LIVE",
+                                        roster.entries.iter().filter(|e| !e.dead).count()
+                                    ),
+                                    ACCENT_GREEN,
+                                    with_alpha(ACCENT_GREEN, 24),
+                                    with_alpha(ACCENT_GREEN, 100),
+                                );
+                            });
+                        });
+                        let mut selected_entry = None;
+                        let live_entries: Vec<_> =
+                            roster.entries.iter().filter(|e| !e.dead).collect();
+                        if live_entries.is_empty() {
+                            ui.label(
+                                RichText::new("No units deployed")
+                                    .size(10.5)
+                                    .color(TEXT_MUTED),
+                            );
                         }
-                        ui.add_space(3.0);
+                        for entry in live_entries {
+                            let selected = player.selected == Some(entry.entity);
+                            if roster_row(ui, entry, selected, icons) {
+                                select_writer.write(SelectSquad(entry.entity));
+                            }
+                            if selected {
+                                selected_entry = Some(entry);
+                            }
+                        }
+
+                        if let Some(entry) = selected_entry {
+                            let linked =
+                                entry.kind.has_sensors() || tactical.linked(entry.position);
+                            theme::card_frame(BG_CARD, with_alpha(unit_color(entry.kind), 120))
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.add(egui::Image::new((
+                                            icons.for_unit(entry.kind, entry.id),
+                                            Vec2::splat(34.0),
+                                        )));
+                                        ui.vertical(|ui| {
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "{} {}",
+                                                    entry.name, entry.id
+                                                ))
+                                                .size(11.0)
+                                                .strong()
+                                                .color(TEXT_PRIMARY),
+                                            );
+                                            ui.label(
+                                                RichText::new(if linked {
+                                                    "LINK OK"
+                                                } else {
+                                                    "NO LINK"
+                                                })
+                                                .size(9.0)
+                                                .color(if linked {
+                                                    ACCENT_GREEN
+                                                } else {
+                                                    ACCENT_AMBER
+                                                })
+                                                .family(FontFamily::Monospace),
+                                            );
+                                        });
+                                    });
+                                    ui.add_space(3.0);
+                                    theme::hp_bar(ui, entry.hp, entry.max_hp, 10.0);
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "DMG {}  ·  RNG {:.0}  ·  SPD {:.1}",
+                                            entry.kind.damage(research),
+                                            entry.kind.attack_range(research),
+                                            entry.kind.move_speed(research)
+                                        ))
+                                        .size(9.0)
+                                        .color(TEXT_SECONDARY)
+                                        .family(FontFamily::Monospace),
+                                    );
+                                });
+                        }
+                    });
+            });
+        });
+}
+
+#[derive(Clone, Copy)]
+struct UnitUiIcons {
+    infantry: [egui::TextureId; 3],
+    mortar: egui::TextureId,
+    artillery: egui::TextureId,
+}
+
+impl UnitUiIcons {
+    fn for_unit(self, kind: UnitKind, id: u32) -> egui::TextureId {
+        match kind {
+            UnitKind::Infantry => {
+                self.infantry[(id.saturating_sub(1) as usize) % self.infantry.len()]
+            }
+            UnitKind::Mortar => self.mortar,
+            UnitKind::Artillery => self.artillery,
+        }
+    }
+}
+
+fn roster_row(
+    ui: &mut egui::Ui,
+    entry: &super::tactical::RosterEntry,
+    selected: bool,
+    icons: UnitUiIcons,
+) -> bool {
+    let mut clicked = false;
+    Frame::new()
+        .fill(if selected { BG_CARD_SELECTED } else { BG_CARD })
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(Margin::symmetric(5, 3))
+        .stroke(Stroke::new(
+            1.0,
+            if selected { ACCENT_CYAN } else { BORDER_SUBTLE },
+        ))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.add(egui::Image::new((
+                    icons.for_unit(entry.kind, entry.id),
+                    Vec2::splat(30.0),
+                )));
+                let button = egui::Button::new(
+                    RichText::new(format!("{} {}", entry.name, entry.id))
+                        .size(10.5)
+                        .strong()
+                        .color(TEXT_PRIMARY),
+                )
+                .fill(Color32::TRANSPARENT)
+                .stroke(Stroke::NONE)
+                .min_size(Vec2::new(145.0, 30.0));
+                clicked = ui.add(button).clicked();
+            });
+        });
+    clicked
+}
+
+fn production_row(
+    ui: &mut egui::Ui,
+    kind: UnitKind,
+    icons: UnitUiIcons,
+    economy: &EconomyState,
+    buy_writer: &mut MessageWriter<BuyUnit>,
+) {
+    let cost = economy::unit_cost(kind);
+    let can_order = economy.pending.is_none() && economy.production_funds >= cost as f32;
+    theme::card_frame(
+        BG_CARD,
+        if can_order {
+            with_alpha(ACCENT_GREEN, 120)
+        } else {
+            BORDER_SUBTLE
+        },
+    )
+    .show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.add(egui::Image::new((
+                icons.for_unit(kind, 1),
+                Vec2::splat(38.0),
+            )));
+            ui.vertical(|ui| {
+                ui.label(
+                    RichText::new(kind.label().to_uppercase())
+                        .size(10.5)
+                        .strong()
+                        .color(TEXT_PRIMARY),
+                );
+                ui.label(
+                    RichText::new(format!("{} HP  ·  ${cost}", kind.max_hp()))
+                        .size(9.0)
+                        .color(TEXT_SECONDARY)
+                        .family(FontFamily::Monospace),
+                );
+                ui.add_enabled_ui(can_order, |ui| {
+                    if theme::action_button(
+                        ui,
+                        "ORDER UNIT",
+                        ACCENT_GREEN,
+                        can_order,
+                        Vec2::new(104.0, 22.0),
+                    )
+                    .clicked()
+                    {
+                        buy_writer.write(BuyUnit(kind));
                     }
                 });
             });
         });
-
-    if let Some(entry) = roster
-        .entries
-        .iter()
-        .find(|e| !e.dead && player.selected == Some(e.entity))
-    {
-        let linked = entry.kind.has_sensors() || tactical.linked(entry.position);
-        egui::Area::new(egui::Id::new("selected_unit"))
-            // Rail left margin is 12px. Its outer width is 70px (44px
-            // content + 24px frame margin + 2px stroke), so retain a
-            // 12px gutter before the selected-unit card.
-            .anchor(Align2::LEFT_TOP, [94.0, 54.0])
-            .order(egui::Order::Middle)
-            .show(ui, |ui| {
-                theme::floating_panel_frame(unit_color(entry.kind)).show(ui, |ui| {
-                    ui.set_width(208.0);
-                    ui.label(
-                        RichText::new(entry.name)
-                            .size(12.0)
-                            .strong()
-                            .color(TEXT_PRIMARY),
-                    );
-                    ui.label(
-                        RichText::new(format!(
-                            "{}  ·  {}",
-                            unit_role(entry.kind),
-                            if linked { "LINK OK" } else { "NO LINK" }
-                        ))
-                        .size(9.5)
-                        .color(if entry.dead {
-                            ACCENT_RED
-                        } else if linked {
-                            ACCENT_GREEN
-                        } else {
-                            ACCENT_AMBER
-                        })
-                        .family(FontFamily::Monospace),
-                    );
-                    ui.add_space(4.0);
-                    theme::hp_bar(ui, entry.hp, entry.max_hp, 12.0);
-                    ui.add_space(4.0);
-                    ui.label(
-                        RichText::new(format!(
-                            "DMG {}  ·  RNG {:.0}  ·  SPD {:.1}",
-                            entry.kind.damage(research),
-                            entry.kind.attack_range(research),
-                            entry.kind.move_speed(research)
-                        ))
-                        .size(9.5)
-                        .color(TEXT_SECONDARY)
-                        .family(FontFamily::Monospace),
-                    );
-                    let status = if let Some(dest) = entry.destination {
-                        format!("MOVING → {:.0}, {:.0}", dest.x, dest.z)
-                    } else if !linked {
-                        "NO SPOTTER — CANNOT FIRE".to_owned()
-                    } else {
-                        "HOLDING POSITION".to_owned()
-                    };
-                    ui.label(
-                        RichText::new(status)
-                            .size(9.0)
-                            .color(TEXT_MUTED)
-                            .family(FontFamily::Monospace),
-                    );
-                });
-            });
-    }
+    });
+    ui.add_space(3.0);
 }
 
 fn draw_event_log(ui: &egui::Ui, log: &EventLog) {
@@ -489,14 +777,6 @@ fn draw_event_log(ui: &egui::Ui, log: &EventLog) {
                     });
             });
         });
-}
-
-fn unit_role(kind: UnitKind) -> &'static str {
-    match kind {
-        UnitKind::Infantry => "INFANTRY",
-        UnitKind::Mortar => "MORTAR",
-        UnitKind::Artillery => "ARTILLERY",
-    }
 }
 
 fn unit_color(kind: UnitKind) -> Color32 {
@@ -848,7 +1128,7 @@ fn draw_outcome_modal(
     ctx: &egui::Context,
     ui: &egui::Ui,
     mission: &MissionState,
-    research: &ResearchState,
+    economy: &EconomyState,
     status: &State<MissionStatus>,
     restart_writer: &mut MessageWriter<RestartMission>,
 ) {
@@ -908,8 +1188,8 @@ fn draw_outcome_modal(
                     );
                     theme::stat_tile(
                         ui,
-                        "TOTAL XP",
-                        &format!("{}", research.total_xp),
+                        "TOTAL INCOME",
+                        &format!("${:.0}", economy.total_earned.floor()),
                         ACCENT_AMBER,
                         tile_w,
                     );
@@ -952,6 +1232,7 @@ fn branch_accent(branch: usize) -> Color32 {
 fn research_modal(
     ui: &mut egui::Ui,
     research: &ResearchState,
+    economy: &EconomyState,
     buy_comms_writer: &mut MessageWriter<BuyCommsUpgrade>,
     buy_service_writer: &mut MessageWriter<BuyService>,
     research_writer: &mut MessageWriter<ToggleResearchModal>,
@@ -990,14 +1271,14 @@ fn research_modal(
             }
             theme::status_pill(
                 ui,
-                &format!("TOTAL {} XP", research.total_xp),
+                &format!("GENERATED ${:.0}", economy.total_earned.floor()),
                 TEXT_SECONDARY,
                 BG_CARD,
                 BORDER_SUBTLE,
             );
             theme::status_pill(
                 ui,
-                &format!("{} XP AVAILABLE", research.xp),
+                &format!("RESEARCH ${:.0}", economy.research_funds.floor()),
                 ACCENT_AMBER,
                 with_alpha(ACCENT_AMBER, 30),
                 with_alpha(ACCENT_AMBER, 130),
@@ -1015,10 +1296,10 @@ fn research_modal(
 
     ui.columns_const(|[left, right]| {
         for i in 0..3 {
-            comms_card(left, research, buy_comms_writer, i);
+            comms_card(left, research, economy, buy_comms_writer, i);
         }
         for i in 3..6 {
-            comms_card(right, research, buy_comms_writer, i);
+            comms_card(right, research, economy, buy_comms_writer, i);
         }
     });
 
@@ -1093,10 +1374,10 @@ fn research_modal(
     ui.horizontal(|ui| {
         if next <= 5 {
             let cost = research::service_cost(next);
-            let affordable = research.xp >= cost;
+            let affordable = economy.research_funds >= cost as f32;
             ui.add_enabled_ui(affordable, |ui| {
                 let label = format!(
-                    "UNLOCK LV{next}: {}  ·  {cost} XP",
+                    "UNLOCK LV{next}: {}  ·  ${cost}",
                     research::SERVICES[(next - 1) as usize]
                 );
                 if theme::action_button(ui, label, ACCENT_AMBER, affordable, Vec2::new(260.0, 28.0))
@@ -1107,10 +1388,13 @@ fn research_modal(
             });
             if !affordable {
                 ui.label(
-                    RichText::new(format!("Need {} more XP", cost - research.xp))
-                        .size(10.5)
-                        .color(TEXT_MUTED)
-                        .family(FontFamily::Monospace),
+                    RichText::new(format!(
+                        "Need ${:.0} more",
+                        (cost as f32 - economy.research_funds).max(0.0).ceil()
+                    ))
+                    .size(10.5)
+                    .color(TEXT_MUTED)
+                    .family(FontFamily::Monospace),
                 );
             }
         } else {
@@ -1206,6 +1490,7 @@ fn stat_chip(ui: &mut egui::Ui, key: &str, value: &str, color: Color32) {
 fn comms_card(
     ui: &mut egui::Ui,
     research: &ResearchState,
+    economy: &EconomyState,
     buy_comms_writer: &mut MessageWriter<BuyCommsUpgrade>,
     branch: usize,
 ) {
@@ -1215,7 +1500,7 @@ fn comms_card(
     let next = lvl + 1;
     let accent = branch_accent(branch);
     let cost = if maxed { 0 } else { research::comms_cost(next) };
-    let affordable = !maxed && research.xp >= cost;
+    let affordable = !maxed && economy.research_funds >= cost as f32;
 
     let border = if maxed {
         with_alpha(ACCENT_GREEN, 120)
@@ -1267,7 +1552,7 @@ fn comms_card(
                 ui.add_enabled_ui(affordable, |ui| {
                     if theme::action_button(
                         ui,
-                        format!("UPGRADE LV{next}  ·  {cost} XP"),
+                        format!("UPGRADE LV{next}  ·  ${cost}"),
                         accent,
                         affordable,
                         Vec2::new(160.0, 24.0),
@@ -1279,10 +1564,13 @@ fn comms_card(
                 });
                 if !affordable {
                     ui.label(
-                        RichText::new(format!("-{} XP", cost - research.xp))
-                            .size(10.0)
-                            .color(TEXT_MUTED)
-                            .family(FontFamily::Monospace),
+                        RichText::new(format!(
+                            "-${:.0}",
+                            (cost as f32 - economy.research_funds).max(0.0).ceil()
+                        ))
+                        .size(10.0)
+                        .color(TEXT_MUTED)
+                        .family(FontFamily::Monospace),
                     );
                 }
             });

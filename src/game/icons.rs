@@ -53,10 +53,14 @@ pub struct IconSet {
     pub plane: Handle<Mesh>,
     /// Friendly mechanized infantry squads, indexed by `id - 1`.
     pub infantry: [Handle<StandardMaterial>; 3],
+    /// Matching APP-6(E) textures for egui roster and procurement cards.
+    pub infantry_icons: [Handle<Image>; 3],
     /// Friendly mortar section.
     pub mortar: Handle<StandardMaterial>,
+    pub mortar_icon: Handle<Image>,
     /// Friendly field artillery platoon.
     pub artillery: Handle<StandardMaterial>,
+    pub artillery_icon: Handle<Image>,
     /// Hostile infantry unit.
     pub enemy: Handle<StandardMaterial>,
     /// Hostile electromagnetic warfare (jammer) unit.
@@ -74,6 +78,17 @@ impl IconSet {
             }
             UnitKind::Mortar => self.mortar.clone(),
             UnitKind::Artillery => self.artillery.clone(),
+        }
+    }
+
+    /// APP-6(E) image matching the material used for a deployed unit.
+    pub fn unit_icon(&self, kind: UnitKind, id: u32) -> Handle<Image> {
+        match kind {
+            UnitKind::Infantry => self.infantry_icons
+                [(id.saturating_sub(1) as usize) % self.infantry_icons.len()]
+            .clone(),
+            UnitKind::Mortar => self.mortar_icon.clone(),
+            UnitKind::Artillery => self.artillery_icon.clone(),
         }
     }
 }
@@ -141,7 +156,7 @@ fn rgba_to_material(
     images: &mut Assets<Image>,
     materials: &mut Assets<StandardMaterial>,
     data: Vec<u8>,
-) -> Handle<StandardMaterial> {
+) -> (Handle<StandardMaterial>, Handle<Image>) {
     let image = Image::new(
         Extent3d {
             width: ICON_SIZE,
@@ -153,13 +168,15 @@ fn rgba_to_material(
         TextureFormat::Rgba8UnormSrgb,
         RenderAssetUsages::RENDER_WORLD,
     );
-    materials.add(StandardMaterial {
+    let image = images.add(image);
+    let material = materials.add(StandardMaterial {
         base_color: Color::WHITE,
-        base_color_texture: Some(images.add(image)),
+        base_color_texture: Some(image.clone()),
         alpha_mode: AlphaMode::Blend,
         unlit: true,
         ..default()
-    })
+    });
+    (material, image)
 }
 
 fn app6e_material(
@@ -168,7 +185,7 @@ fn app6e_material(
     font_resolver: &usvg::FontdbResolver,
     sidc: &str,
     designation: Option<&str>,
-) -> Handle<StandardMaterial> {
+) -> (Handle<StandardMaterial>, Handle<Image>) {
     let svg = render_app6e_svg(sidc, designation);
     let data = rasterize_svg(&svg, font_resolver);
     rgba_to_material(images, materials, data)
@@ -184,61 +201,69 @@ pub fn build_icon_set(
 ) {
     let font_resolver = usvg::FontdbResolver::system();
     let plane = meshes.add(Plane3d::default());
-    let infantry = [
-        app6e_material(
-            &mut images,
-            &mut materials,
-            &font_resolver,
-            SIDC_INFANTRY,
-            Some("1"),
-        ),
-        app6e_material(
-            &mut images,
-            &mut materials,
-            &font_resolver,
-            SIDC_INFANTRY,
-            Some("2"),
-        ),
-        app6e_material(
-            &mut images,
-            &mut materials,
-            &font_resolver,
-            SIDC_INFANTRY,
-            Some("3"),
-        ),
-    ];
+    let (infantry_1, infantry_icon_1) = app6e_material(
+        &mut images,
+        &mut materials,
+        &font_resolver,
+        SIDC_INFANTRY,
+        Some("1"),
+    );
+    let (infantry_2, infantry_icon_2) = app6e_material(
+        &mut images,
+        &mut materials,
+        &font_resolver,
+        SIDC_INFANTRY,
+        Some("2"),
+    );
+    let (infantry_3, infantry_icon_3) = app6e_material(
+        &mut images,
+        &mut materials,
+        &font_resolver,
+        SIDC_INFANTRY,
+        Some("3"),
+    );
+    let infantry = [infantry_1, infantry_2, infantry_3];
+    let infantry_icons = [infantry_icon_1, infantry_icon_2, infantry_icon_3];
+    let (mortar, mortar_icon) = app6e_material(
+        &mut images,
+        &mut materials,
+        &font_resolver,
+        SIDC_MORTAR,
+        None,
+    );
+    let (artillery, artillery_icon) = app6e_material(
+        &mut images,
+        &mut materials,
+        &font_resolver,
+        SIDC_ARTILLERY,
+        None,
+    );
+    let (enemy, _) = app6e_material(
+        &mut images,
+        &mut materials,
+        &font_resolver,
+        SIDC_ENEMY,
+        None,
+    );
+    let (enemy_ew, _) = app6e_material(
+        &mut images,
+        &mut materials,
+        &font_resolver,
+        SIDC_ENEMY_EW,
+        None,
+    );
+    let (hq, _) = app6e_material(&mut images, &mut materials, &font_resolver, SIDC_HQ, None);
     commands.insert_resource(IconSet {
         plane,
         infantry,
-        mortar: app6e_material(
-            &mut images,
-            &mut materials,
-            &font_resolver,
-            SIDC_MORTAR,
-            None,
-        ),
-        artillery: app6e_material(
-            &mut images,
-            &mut materials,
-            &font_resolver,
-            SIDC_ARTILLERY,
-            None,
-        ),
-        enemy: app6e_material(
-            &mut images,
-            &mut materials,
-            &font_resolver,
-            SIDC_ENEMY,
-            None,
-        ),
-        enemy_ew: app6e_material(
-            &mut images,
-            &mut materials,
-            &font_resolver,
-            SIDC_ENEMY_EW,
-            None,
-        ),
-        hq: app6e_material(&mut images, &mut materials, &font_resolver, SIDC_HQ, None),
+        infantry_icons,
+        mortar,
+        mortar_icon,
+        artillery,
+        artillery_icon,
+        enemy,
+        enemy_ew,
+        hq,
     });
 }
 

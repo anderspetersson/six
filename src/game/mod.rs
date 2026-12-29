@@ -3,6 +3,7 @@
 //! `hud` (egui panels), `enemy` (enemy AI), `overlay` (comms visualization).
 
 pub mod camera;
+pub mod economy;
 pub mod effects;
 pub mod enemy;
 pub mod hud;
@@ -42,6 +43,7 @@ impl Plugin for GamePlugin {
             .init_resource::<EventLog>()
             .init_resource::<player::PlayerState>()
             .init_resource::<research::ResearchState>()
+            .init_resource::<economy::EconomyState>()
             .init_resource::<sigint::SigintState>()
             .init_resource::<enemy::WaveState>()
             .init_resource::<camera::CameraRig>()
@@ -59,6 +61,9 @@ impl Plugin for GamePlugin {
             .add_message::<ToggleResearchModal>()
             .add_message::<BuyCommsUpgrade>()
             .add_message::<BuyService>()
+            .add_message::<BuyUnit>()
+            .add_message::<SetBudgetSplit>()
+            .add_message::<ToggleBudgetPopup>()
             .add_message::<SelectSquad>()
             // Fixed-step simulation tick: one step per `TICK_HZ` of virtual
             // time. The screen state gates this chain outside gameplay.
@@ -74,6 +79,8 @@ impl Plugin for GamePlugin {
                     enemy::enemy_ai,
                     enemy::resolve_combat,
                     effects::update_effects,
+                    economy::tick_income,
+                    economy::advance_production,
                     advance_sim_clock,
                 )
                     .chain()
@@ -93,7 +100,6 @@ impl Plugin for GamePlugin {
                     world::spawn_sun,
                     camera::setup_camera,
                     world::spawn_map,
-                    world::spawn_squads,
                     enemy::spawn_enemies,
                 )
                     .chain(),
@@ -110,7 +116,12 @@ impl Plugin for GamePlugin {
             )
             .add_systems(
                 Update,
-                (toggle_pause, handle_pause, handle_speed)
+                (
+                    toggle_pause,
+                    handle_pause,
+                    handle_speed,
+                    handle_budget_popup_toggle,
+                )
                     .chain()
                     .in_set(GameSet::Input),
             )
@@ -122,6 +133,8 @@ impl Plugin for GamePlugin {
                     handle_research_toggle,
                     handle_buy_comms,
                     handle_buy_service,
+                    handle_buy_unit,
+                    handle_budget_split,
                     handle_select,
                     camera::camera_control,
                 )
@@ -182,7 +195,13 @@ impl Plugin for GamePlugin {
             // 16-parameter cap): top bar, side panel, and floating panels.
             .add_systems(
                 EguiPrimaryContextPass,
-                (hud::hud_top_bar, hud::hud_side_panel, hud::hud_panels).chain(),
+                (
+                    hud::hud_top_bar,
+                    hud::hud_side_panel,
+                    hud::hud_production_panel,
+                    hud::hud_panels,
+                )
+                    .chain(),
             );
     }
 }
@@ -310,6 +329,18 @@ pub struct BuyCommsUpgrade(pub usize);
 #[derive(Debug, Clone, Copy, Message)]
 pub struct BuyService;
 
+/// HUD request to purchase a friendly unit through production.
+#[derive(Debug, Clone, Copy, Message)]
+pub struct BuyUnit(pub world::UnitKind);
+
+/// Set the production share of automatic income. Research receives the remainder.
+#[derive(Debug, Clone, Copy, Message)]
+pub struct SetBudgetSplit(pub u8);
+
+/// HUD request to open or close the income-allocation popover.
+#[derive(Debug, Clone, Copy, Message)]
+pub struct ToggleBudgetPopup;
+
 /// HUD request to select a squad (roster card click).
 #[derive(Debug, Clone, Copy, Message)]
 pub struct SelectSquad(pub Entity);
@@ -359,30 +390,85 @@ fn handle_sigint_toggle(
 /// Apply a `ToggleResearchModal` message.
 fn handle_research_toggle(
     mut research: ResMut<research::ResearchState>,
+    mut economy: ResMut<economy::EconomyState>,
     mut messages: MessageReader<ToggleResearchModal>,
 ) {
     for _ in messages.read() {
         research.modal_open = !research.modal_open;
+        if research.modal_open {
+            economy.budget_popup_open = false;
+        }
     }
 }
 
 /// Apply a `BuyCommsUpgrade` message.
 fn handle_buy_comms(
     mut research: ResMut<research::ResearchState>,
+    mut economy: ResMut<economy::EconomyState>,
     mut messages: MessageReader<BuyCommsUpgrade>,
 ) {
     for upgrade in messages.read() {
-        research.buy_comms(upgrade.0);
+        research.buy_comms(upgrade.0, &mut economy.research_funds);
     }
 }
 
 /// Apply a `BuyService` message.
 fn handle_buy_service(
     mut research: ResMut<research::ResearchState>,
+    mut economy: ResMut<economy::EconomyState>,
     mut messages: MessageReader<BuyService>,
 ) {
     for _ in messages.read() {
-        research.buy_service();
+        research.buy_service(&mut economy.research_funds);
+    }
+}
+
+/// Start a unit build when production funds and the production slot are available.
+fn handle_buy_unit(
+    mut economy: ResMut<economy::EconomyState>,
+    mut log: ResMut<EventLog>,
+    mut messages: MessageReader<BuyUnit>,
+) {
+    for request in messages.read() {
+        if economy.pending.is_some() {
+            continue;
+        }
+        let cost = economy::unit_cost(request.0) as f32;
+        if economy.production_funds < cost {
+            continue;
+        }
+        economy.production_funds -= cost;
+        economy.pending = Some(economy::ProductionOrder {
+            kind: request.0,
+            remaining_seconds: economy::UNIT_BUILD_TIME,
+        });
+        log.push(format!(
+            "{} ordered — deploying in {:.0}s",
+            request.0.label(),
+            economy::UNIT_BUILD_TIME
+        ));
+    }
+}
+
+fn handle_budget_split(
+    mut economy: ResMut<economy::EconomyState>,
+    mut messages: MessageReader<SetBudgetSplit>,
+) {
+    for split in messages.read() {
+        economy.allocate_income(split.0);
+    }
+}
+
+fn handle_budget_popup_toggle(
+    mut economy: ResMut<economy::EconomyState>,
+    mut research: ResMut<research::ResearchState>,
+    mut messages: MessageReader<ToggleBudgetPopup>,
+) {
+    for _ in messages.read() {
+        economy.budget_popup_open = !economy.budget_popup_open;
+        if economy.budget_popup_open {
+            research.modal_open = false;
+        }
     }
 }
 
@@ -414,12 +500,21 @@ fn toggle_pause(
 /// Escape closes an open research modal first; otherwise it toggles the
 /// pause menu while a mission is active.
 fn handle_escape_menu(
-    keyboard: Res<ButtonInput<KeyCode>>,
+    mut keyboard: ResMut<ButtonInput<KeyCode>>,
     research: Res<research::ResearchState>,
+    mut economy: ResMut<economy::EconomyState>,
     screen: Res<State<GameScreen>>,
     mut next_screen: ResMut<NextState<GameScreen>>,
 ) {
-    if !keyboard.just_pressed(KeyCode::Escape) || research.modal_open {
+    if !keyboard.just_pressed(KeyCode::Escape) {
+        return;
+    }
+    if research.modal_open {
+        return;
+    }
+    if economy.budget_popup_open {
+        economy.budget_popup_open = false;
+        keyboard.clear_just_pressed(KeyCode::Escape);
         return;
     }
     match screen.get() {
@@ -439,16 +534,23 @@ fn restart_mission(
     mut clock: ResMut<SimClock>,
     mut mission: ResMut<MissionState>,
     mut research: ResMut<research::ResearchState>,
+    mut economy: ResMut<economy::EconomyState>,
     mut wave: ResMut<enemy::WaveState>,
     mut player: ResMut<player::PlayerState>,
     mut sigint: ResMut<sigint::SigintState>,
+    mut roster: ResMut<tactical::RosterState>,
     mut log: ResMut<EventLog>,
     mut next_state: ResMut<NextState<MissionStatus>>,
     icons: Res<icons::IconSet>,
     terrain: Res<terrain::TerrainData>,
-    squads: Query<Entity, With<world::Squad>>,
-    enemies: Query<Entity, With<enemy::Enemy>>,
-    effects: Query<Entity, With<effects::Effect>>,
+    mission_entities: Query<
+        Entity,
+        Or<(
+            With<world::Squad>,
+            With<enemy::Enemy>,
+            With<effects::Effect>,
+        )>,
+    >,
     // Overlay pool entries are updated/hidden in place every frame by
     // `overlay::update_comms_overlay`; SIGINT uses Gizmos with no entities.
     // (Icons are cached in `IconSet` at startup, so respawning needs
@@ -462,26 +564,17 @@ fn restart_mission(
     *clock = SimClock::default();
     *mission = MissionState::default();
     *research = research::ResearchState::default();
+    *economy = economy::EconomyState::default();
     *wave = enemy::WaveState::default();
     *player = player::PlayerState::default();
     *sigint = sigint::SigintState::default();
-    // `TacticalState`/`RosterState` self-heal on the next tick/frame
-    // (`compute_tactical_state` rebuilds, `update_roster` reconciles by
-    // squad id), so they need no reset here — keeping this system under
-    // Bevy's 16-parameter cap.
+    *roster = tactical::RosterState::default();
     log.entries.clear();
     log.push("Mission restarted — Wave 1 incoming".into());
     next_state.set_if_different(MissionStatus::InProgress);
-    for ent in squads.iter() {
+    for ent in mission_entities.iter() {
         commands.entity(ent).despawn();
     }
-    for ent in enemies.iter() {
-        commands.entity(ent).despawn();
-    }
-    for ent in effects.iter() {
-        commands.entity(ent).despawn();
-    }
-    world::spawn_squads_inner(&mut commands, &icons, &terrain);
     enemy::spawn_wave(&mut commands, &icons, &terrain, 1);
 }
 
@@ -493,26 +586,23 @@ fn restart_mission(
 fn check_mission_status(
     mut mission: ResMut<MissionState>,
     mut log: ResMut<EventLog>,
-    mut research: ResMut<research::ResearchState>,
     mut next_state: ResMut<NextState<MissionStatus>>,
+    economy: Res<economy::EconomyState>,
     wave: Res<enemy::WaveState>,
-    roster: Res<tactical::RosterState>,
     squads: Query<&world::Squad, Without<world::Dead>>,
     enemies: Query<&enemy::Enemy, Without<world::Dead>>,
 ) {
-    // `Without<Dead>` excludes dead units; the roster keeps the total
-    // (including despawned `LOST` squads).
+    // `Without<Dead>` excludes dead units; the economy's next unit ID
+    // records how many production orders have completed this mission.
     let alive_squads = squads.iter().count();
     let alive_enemies = enemies.iter().count();
     mission.squads_alive = alive_squads;
     mission.enemies_alive = alive_enemies;
 
-    if mission.squads_total == 0 {
-        mission.squads_total = roster.entries.len();
-    }
+    mission.squads_total = economy.next_unit_id.saturating_sub(1) as usize;
 
     // Fail condition: all squads eliminated.
-    if alive_squads == 0 {
+    if alive_squads == 0 && economy.next_unit_id > 1 && economy.pending.is_none() {
         next_state.set_if_different(MissionStatus::Failed);
         log.push("Mission failed — all squads lost".into());
         return;
@@ -525,10 +615,6 @@ fn check_mission_status(
             "Mission success — {} kills, {} squads survived",
             mission.kills, alive_squads
         ));
-        if !research.end_xp_granted {
-            research.end_xp_granted = true;
-            research.grant_xp(alive_squads as u32 * research::XP_PER_SURVIVING_SQUAD);
-        }
     }
 }
 

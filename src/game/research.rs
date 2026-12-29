@@ -1,12 +1,8 @@
-//! M2 — Research tree + XP + procurement (GDD §6, §7).
-//!
-//! XP is earned from kills and surviving squads (M2 scope: 1 mission,
-//! research tree, XP earned, procurement). The tree has two branches:
+//! Research tree and its money costs (GDD §6, §7). The tree has two branches:
 //! communications tech (VHF/UHF/HF/Satcom/LTE/EW Sensors, 3 levels each
 //! per GDD §7.1)
 //! and services (Voice, BFT, Plans/Orders, Digital Fires, Digital ISR, 5
-//! levels per GDD §7.2). Purchasing a node is "procurement" — it spends XP
-//! and raises the level.
+//! levels per GDD §7.2). Purchasing a node spends the research budget.
 
 use bevy::prelude::*;
 
@@ -25,25 +21,18 @@ pub const SERVICES: [&str; 5] = [
 
 #[derive(Resource, Default)]
 pub struct ResearchState {
-    pub xp: u32,
-    pub total_xp: u32,
     pub comms: [u8; 6],
     pub services: u8,
-    /// Whether mission-end survival XP has been granted.
-    pub end_xp_granted: bool,
     /// Whether the research-tree modal (issue #2) is open. Reset on restart
     /// along with the rest of the state.
     pub modal_open: bool,
 }
 
-pub const XP_PER_KILL: u32 = 10;
-pub const XP_PER_SURVIVING_SQUAD: u32 = 5;
-
 pub fn comms_cost(next_level: u8) -> u32 {
     match next_level {
-        1 => 10,
-        2 => 25,
-        3 => 40,
+        1 => 20,
+        2 => 45,
+        3 => 70,
         _ => u32::MAX,
     }
 }
@@ -52,7 +41,7 @@ pub fn service_cost(next_level: u8) -> u32 {
     if next_level == 0 || next_level > 5 {
         u32::MAX
     } else {
-        15 * u32::from(next_level)
+        30 * u32::from(next_level)
     }
 }
 
@@ -143,36 +132,33 @@ impl ResearchState {
             (base / 2).max(1)
         }
     }
-    pub fn grant_xp(&mut self, amount: u32) {
-        self.xp += amount;
-        self.total_xp += amount;
-    }
-
     pub fn max_comms_level(&self) -> u8 {
         self.comms.iter().copied().max().unwrap_or(0)
     }
 
-    pub fn buy_comms(&mut self, branch: usize) -> bool {
-        let cur = self.comms[branch];
+    pub fn buy_comms(&mut self, branch: usize, funds: &mut f32) -> bool {
+        let Some(cur) = self.comms.get(branch).copied() else {
+            return false;
+        };
         if cur >= COMMS_MAX_LEVEL {
             return false;
         }
         let cost = comms_cost(cur + 1);
-        if self.xp < cost {
+        if *funds < cost as f32 {
             return false;
         }
-        self.xp -= cost;
+        *funds -= cost as f32;
         self.comms[branch] += 1;
         true
     }
 
-    pub fn buy_service(&mut self) -> bool {
+    pub fn buy_service(&mut self, funds: &mut f32) -> bool {
         let next = self.services + 1;
         let cost = service_cost(next);
-        if self.xp < cost {
+        if *funds < cost as f32 {
             return false;
         }
-        self.xp -= cost;
+        *funds -= cost as f32;
         self.services = next;
         true
     }
@@ -186,9 +172,13 @@ impl ResearchState {
 pub fn toggle_research_modal(
     mut keyboard: ResMut<ButtonInput<KeyCode>>,
     mut research: ResMut<ResearchState>,
+    mut economy: ResMut<super::economy::EconomyState>,
 ) {
     if keyboard.just_pressed(KeyCode::KeyT) {
         research.modal_open = !research.modal_open;
+        if research.modal_open {
+            economy.budget_popup_open = false;
+        }
     } else if keyboard.just_pressed(KeyCode::Escape) && research.modal_open {
         research.modal_open = false;
         keyboard.clear_just_pressed(KeyCode::Escape);
@@ -198,14 +188,6 @@ pub fn toggle_research_modal(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn with_xp(xp: u32) -> ResearchState {
-        ResearchState {
-            xp,
-            total_xp: xp,
-            ..Default::default()
-        }
-    }
 
     #[test]
     fn research_modal_starts_closed() {
@@ -225,9 +207,10 @@ mod tests {
 
     #[test]
     fn vhf_widens_links_and_satcom_improves_fire() {
-        let mut r = with_xp(100);
-        assert!(r.buy_comms(VHF));
-        assert!(r.buy_comms(SATCOM));
+        let mut r = ResearchState::default();
+        let mut funds = 100.0;
+        assert!(r.buy_comms(VHF, &mut funds));
+        assert!(r.buy_comms(SATCOM, &mut funds));
         assert_eq!(r.link_range(), 22.0);
         assert!((r.squad_attack_range() - 7.2).abs() < 1e-6);
         assert_eq!(r.squad_damage(), 3);
@@ -238,26 +221,29 @@ mod tests {
         // LTE is a communications upgrade: it widens link range so sensor
         // contacts can be shared farther. It must not touch squad HP (there
         // is no HP bonus to assert — link_range is the only LTE effect).
-        let mut r = with_xp(100);
-        assert!(r.buy_comms(LTE));
+        let mut r = ResearchState::default();
+        let mut funds = 200.0;
+        assert!(r.buy_comms(LTE, &mut funds));
         assert_eq!(r.link_range(), 24.0);
-        assert!(r.buy_comms(LTE));
-        assert!(r.buy_comms(LTE));
+        assert!(r.buy_comms(LTE, &mut funds));
+        assert!(r.buy_comms(LTE, &mut funds));
         assert_eq!(r.link_range(), 36.0);
         // VHF and LTE stack.
-        let mut r = with_xp(100);
-        assert!(r.buy_comms(VHF));
-        assert!(r.buy_comms(LTE));
+        let mut r = ResearchState::default();
+        let mut funds = 100.0;
+        assert!(r.buy_comms(VHF, &mut funds));
+        assert!(r.buy_comms(LTE, &mut funds));
         assert_eq!(r.link_range(), 28.0);
     }
 
     #[test]
     fn hf_jam_resistance_steps() {
-        let mut r = with_xp(100);
+        let mut r = ResearchState::default();
+        let mut funds = 100.0;
         assert_eq!(r.jammed_damage(4, true), 2); // no HF: halved
-        assert!(r.buy_comms(HF));
+        assert!(r.buy_comms(HF, &mut funds));
         assert_eq!(r.jammed_damage(4, true), 3); // Lv1: -1
-        assert!(r.buy_comms(HF));
+        assert!(r.buy_comms(HF, &mut funds));
         assert_eq!(r.jammed_damage(4, true), 4); // Lv2: immune
     }
 
@@ -267,12 +253,13 @@ mod tests {
         let r = ResearchState::default();
         assert_eq!(r.sensor_range(), 0.0);
         assert_eq!(r.level(EW_SENSORS), 0);
-        let mut r = with_xp(100);
-        assert!(r.buy_comms(EW_SENSORS));
+        let mut r = ResearchState::default();
+        let mut funds = 200.0;
+        assert!(r.buy_comms(EW_SENSORS, &mut funds));
         assert_eq!(r.sensor_range(), 6.0);
-        assert!(r.buy_comms(EW_SENSORS));
+        assert!(r.buy_comms(EW_SENSORS, &mut funds));
         assert_eq!(r.sensor_range(), 12.0);
-        assert!(r.buy_comms(EW_SENSORS));
+        assert!(r.buy_comms(EW_SENSORS, &mut funds));
         assert_eq!(r.sensor_range(), 18.0);
         // EW Sensors do not touch link range or fire stats.
         assert_eq!(r.link_range(), 18.0);
@@ -282,12 +269,13 @@ mod tests {
 
     #[test]
     fn services_stack() {
-        let mut r = with_xp(200);
-        assert!(r.buy_service()); // Voice
-        assert!(r.buy_service()); // BFT (friendly positions; no fire bonus)
-        assert!(r.buy_service()); // Plans
+        let mut r = ResearchState::default();
+        let mut funds = 500.0;
+        assert!(r.buy_service(&mut funds)); // Voice
+        assert!(r.buy_service(&mut funds)); // BFT (friendly positions; no fire bonus)
+        assert!(r.buy_service(&mut funds)); // Plans
         assert_eq!(r.squad_attack_range(), 7.0);
-        assert!(r.buy_service()); // Digital Fires
+        assert!(r.buy_service(&mut funds)); // Digital Fires
         assert_eq!(r.squad_damage(), 3);
         assert_eq!(r.attack_cooldown(), 1.1);
     }

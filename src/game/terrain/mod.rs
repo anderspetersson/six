@@ -477,7 +477,7 @@ pub fn anchor_to_terrain(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::game::world::{HQ_POS, SQUAD_STARTS};
+    use crate::game::world::HQ_POS;
 
     fn finland_data() -> TerrainData {
         TerrainData::generate(&TerrainConfig::default())
@@ -606,9 +606,6 @@ mod tests {
             );
             let p = Vec2::new(tree.position.x, tree.position.z);
             assert!(p.distance(Vec2::new(HQ_POS.x, HQ_POS.z)) >= 7.5);
-            for (_, _, _, pos) in SQUAD_STARTS {
-                assert!(p.distance(Vec2::new(pos.x, pos.z)) >= 5.0);
-            }
         }
     }
 

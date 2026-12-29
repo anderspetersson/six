@@ -11,7 +11,7 @@ use super::noise::{
     Rng, fbm, polyline_closest, polyline_distance, ridged_fbm, sample_catmull_rom, smoothstep,
 };
 use super::{Biome, Bridge, Lake, RockInstance, TerrainConfig, TerrainData, TreeInstance};
-use crate::game::world::{FRONT_LINE_X, HQ_POS, MAP_EXTENT, SQUAD_STARTS};
+use crate::game::world::{FRONT_LINE_X, HQ_POS, MAP_EXTENT};
 
 /// Elevation of lakes and river surfaces in world metres.
 pub const WATER_LEVEL: f32 = 0.0;
@@ -450,14 +450,10 @@ pub fn generate(config: &TerrainConfig) -> TerrainData {
 }
 
 fn is_tactical_clearing(p: Vec2) -> bool {
-    // Keep HQ, starting friendly squads, and immediate front-line strip readable.
+    // Keep the HQ and immediate front-line strip readable. Purchased units
+    // deploy in a ring around the HQ, inside this clearing.
     if p.distance(Vec2::new(HQ_POS.x, HQ_POS.z)) < 8.0 {
         return true;
-    }
-    for (_, _, _, pos) in SQUAD_STARTS {
-        if p.distance(Vec2::new(pos.x, pos.z)) < 5.5 {
-            return true;
-        }
     }
     // Slight cleared corridor right along the front line marker inside the tactical box.
     (p.x - FRONT_LINE_X).abs() < 2.1 && p.y.abs() < MAP_EXTENT + 1.0

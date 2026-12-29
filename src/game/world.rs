@@ -279,83 +279,44 @@ pub fn spawn_map(
     ));
 }
 
-/// Starting positions of friendly units, all west of the front line
-/// (NATO side): three mechanized infantry squads (with sensors), one
-/// mortar section (no sensors, long range, high damage), and one
-/// field artillery platoon (no sensors, very long range, very high damage).
-pub const SQUAD_STARTS: [(u32, &str, UnitKind, Vec3); 5] = [
-    (
-        1,
-        "1st Squad",
-        UnitKind::Infantry,
-        Vec3::new(-20.0, 0.0, 6.0),
-    ),
-    (
-        2,
-        "2nd Squad",
-        UnitKind::Infantry,
-        Vec3::new(-12.0, 0.0, -4.0),
-    ),
-    (
-        3,
-        "3rd Squad",
-        UnitKind::Infantry,
-        Vec3::new(12.0, 0.0, 8.0),
-    ),
-    (
-        4,
-        "1st Mortar",
-        UnitKind::Mortar,
-        Vec3::new(0.0, 0.0, -10.0),
-    ),
-    (
-        5,
-        "1st Artillery",
-        UnitKind::Artillery,
-        Vec3::new(-18.0, 0.0, -14.0),
-    ),
-];
-
-/// Friendly units as flat APP-6(E) map symbols (infantry, mortar, artillery).
-pub fn spawn_squads(
-    mut commands: Commands,
-    icons: Res<super::icons::IconSet>,
-    terrain: Res<super::terrain::TerrainData>,
-) {
-    spawn_squads_inner(&mut commands, &icons, &terrain);
-}
-
-/// Reference-based version so `restart_mission` can respawn friendly units.
-pub fn spawn_squads_inner(
+/// Spawn one purchased friendly unit close to the HQ. IDs spread units
+/// around the HQ in rings so multiple purchases do not overlap.
+pub fn spawn_squad(
     commands: &mut Commands,
     icons: &super::icons::IconSet,
     terrain: &super::terrain::TerrainData,
+    id: u32,
+    kind: UnitKind,
 ) {
-    for (id, name, kind, pos) in SQUAD_STARTS {
-        let hp = kind.max_hp();
-        let y = terrain.surface_y(pos.x, pos.z) + 1.15;
-        let base = (
-            GroundAnchored { offset: 1.15 },
-            MapIcon,
-            Squad {
-                id,
-                name,
-                kind,
-                destination: None,
-                attack_timer: 0.0,
-            },
-            Health { hp, max_hp: hp },
-            Faction::Friendly,
-            Name::new(name),
-            Transform::from_xyz(pos.x, y, pos.z).with_scale(kind.icon_scale()),
-            Mesh3d(icons.plane.clone()),
-            MeshMaterial3d(icons.unit_for(kind, id)),
-        );
-        if kind.has_sensors() {
-            commands.spawn((base, Sensor));
-        } else {
-            commands.spawn(base);
-        }
+    let ring = (id.saturating_sub(1) / 8) as f32;
+    let angle = (id.saturating_sub(1) % 8) as f32 * std::f32::consts::TAU / 8.0;
+    let radius = 5.0 + ring * 3.0;
+    let x = HQ_POS.x + angle.cos() * radius;
+    let z = HQ_POS.z + angle.sin() * radius;
+    let y = terrain.surface_y(x, z) + 1.15;
+    let hp = kind.max_hp();
+    let name = kind.label();
+    let base = (
+        GroundAnchored { offset: 1.15 },
+        MapIcon,
+        Squad {
+            id,
+            name,
+            kind,
+            destination: None,
+            attack_timer: 0.0,
+        },
+        Health { hp, max_hp: hp },
+        Faction::Friendly,
+        Name::new(format!("{name} {id}")),
+        Transform::from_xyz(x, y, z).with_scale(kind.icon_scale()),
+        Mesh3d(icons.plane.clone()),
+        MeshMaterial3d(icons.unit_for(kind, id)),
+    );
+    if kind.has_sensors() {
+        commands.spawn((base, Sensor));
+    } else {
+        commands.spawn(base);
     }
 }
 
@@ -392,14 +353,8 @@ mod tests {
     }
 
     #[test]
-    fn hq_and_squads_start_west_of_the_front_line() {
+    fn hq_starts_west_of_the_front_line() {
         assert!(nato_side(HQ_POS.x));
-        for (_, _, _, pos) in SQUAD_STARTS {
-            assert!(
-                nato_side(pos.x),
-                "squad start {pos:?} must be west of the front line"
-            );
-        }
     }
 
     #[test]
