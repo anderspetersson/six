@@ -28,7 +28,7 @@ use super::world::UnitKind;
 use super::{
     BuyCommsUpgrade, BuyService, BuyUnit, EventLog, GameScreen, MapId, MapSelection, MissionState,
     MissionStatus, RestartMission, SelectSquad, SetBudgetSplit, SetSpeed, ToggleBudgetPopup,
-    TogglePause, ToggleResearchModal, ToggleSigint,
+    ToggleResearchModal, ToggleSigint, ToggleSimulationPause,
 };
 
 const TOP_BAR_CONTROL_HEIGHT: f32 = 28.0;
@@ -38,7 +38,7 @@ pub fn hud_top_bar(
     mut contexts: EguiContexts,
     screen: Res<State<GameScreen>>,
     time: Res<Time<Virtual>>,
-    mut pause_writer: MessageWriter<TogglePause>,
+    mut pause_writer: MessageWriter<ToggleSimulationPause>,
     mut speed_writer: MessageWriter<SetSpeed>,
     mut sigint_writer: MessageWriter<ToggleSigint>,
     mut research_writer: MessageWriter<ToggleResearchModal>,
@@ -308,7 +308,7 @@ fn draw_top_bar(
     economy: &EconomyState,
     budget_toggle_writer: &mut MessageWriter<ToggleBudgetPopup>,
     budget_writer: &mut MessageWriter<SetBudgetSplit>,
-    pause_writer: &mut MessageWriter<TogglePause>,
+    pause_writer: &mut MessageWriter<ToggleSimulationPause>,
     speed_writer: &mut MessageWriter<SetSpeed>,
     sigint_writer: &mut MessageWriter<ToggleSigint>,
     research_writer: &mut MessageWriter<ToggleResearchModal>,
@@ -339,7 +339,7 @@ fn draw_top_bar(
                     budget_toggle_writer.write(ToggleBudgetPopup);
                 }
 
-                let running = *screen == GameScreen::Playing;
+                let running = *screen == GameScreen::Playing && !time.is_paused();
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                     Frame::new()
                         .fill(BG_CARD)
@@ -351,7 +351,8 @@ fn draw_top_bar(
                                 ui.spacing_mut().item_spacing.x = 2.0;
                                 ui.spacing_mut().button_padding.y = 2.0;
                                 for speed in [4.0f32, 2.0, 1.0] {
-                                    let selected = (time.relative_speed() - speed).abs() < 0.01;
+                                    let selected =
+                                        running && (time.relative_speed() - speed).abs() < 0.01;
                                     let (fill, fg) = if selected {
                                         (with_alpha(ACCENT_CYAN, 52), Color32::WHITE)
                                     } else {
@@ -365,11 +366,14 @@ fn draw_top_bar(
                                             .family(FontFamily::Monospace),
                                     )
                                     .fill(fill)
-                                    .stroke(if selected {
-                                        Stroke::new(1.0, with_alpha(ACCENT_CYAN, 170))
-                                    } else {
-                                        Stroke::NONE
-                                    })
+                                    .stroke(Stroke::new(
+                                        1.0,
+                                        if selected {
+                                            with_alpha(ACCENT_CYAN, 170)
+                                        } else {
+                                            Color32::TRANSPARENT
+                                        },
+                                    ))
                                     .corner_radius(CornerRadius::same(4))
                                     // The frame adds 2 px of stroke and 4 px of vertical
                                     // margin, matching the 28 px toolbar controls.
@@ -389,16 +393,32 @@ fn draw_top_bar(
                                     .add_sized(
                                         Vec2::new(30.0, TOP_BAR_CONTROL_HEIGHT - 6.0),
                                         egui::Button::new(" ")
-                                            .fill(Color32::TRANSPARENT)
-                                            .stroke(Stroke::NONE)
+                                            .fill(if running {
+                                                Color32::TRANSPARENT
+                                            } else {
+                                                with_alpha(ACCENT_CYAN, 52)
+                                            })
+                                            .stroke(Stroke::new(
+                                                1.0,
+                                                if running {
+                                                    Color32::TRANSPARENT
+                                                } else {
+                                                    with_alpha(ACCENT_CYAN, 170)
+                                                },
+                                            ))
                                             .corner_radius(CornerRadius::same(4))
                                             .min_size(Vec2::new(
                                                 30.0,
                                                 TOP_BAR_CONTROL_HEIGHT - 6.0,
                                             )),
                                     )
-                                    .on_hover_text(if running { "Pause" } else { "Resume" });
-                                let icon_color = if pause_button.is_pointer_button_down_on()
+                                    .on_hover_text(if running {
+                                        "Pause simulation"
+                                    } else {
+                                        "Resume simulation"
+                                    });
+                                let icon_color = if !running
+                                    || pause_button.is_pointer_button_down_on()
                                     || pause_button.hovered()
                                 {
                                     Color32::WHITE
@@ -429,7 +449,7 @@ fn draw_top_bar(
                                     ));
                                 }
                                 if pause_button.clicked() {
-                                    pause_writer.write(TogglePause);
+                                    pause_writer.write(ToggleSimulationPause);
                                 }
                             });
                         });
@@ -1031,7 +1051,8 @@ fn draw_game_menu(
                         menu_control(ui, "LEFT CLICK", "Select / move unit");
                         ui.end_row();
                         menu_control(ui, "RIGHT CLICK", "Deselect unit");
-                        menu_control(ui, "SPACE / ESC", "Pause / resume");
+                        menu_control(ui, "SPACE", "Pause / resume simulation");
+                        menu_control(ui, "ESC", "Open / close pause menu");
                         ui.end_row();
                         menu_control(ui, "V", "SIGINT view");
                         menu_control(ui, "T", "Research tree");

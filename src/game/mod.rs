@@ -75,7 +75,7 @@ impl Plugin for GamePlugin {
             .init_state::<MissionStatus>()
             .init_state::<GameScreen>()
             .add_message::<RestartMission>()
-            .add_message::<TogglePause>()
+            .add_message::<ToggleSimulationPause>()
             .add_message::<SetSpeed>()
             .add_message::<ToggleSigint>()
             .add_message::<ToggleResearchModal>()
@@ -137,8 +137,8 @@ impl Plugin for GamePlugin {
             .add_systems(
                 Update,
                 (
-                    toggle_pause,
-                    handle_pause,
+                    toggle_simulation_pause,
+                    handle_simulation_pause,
                     handle_speed,
                     handle_budget_popup_toggle,
                 )
@@ -328,9 +328,9 @@ impl EventLog {
 #[derive(Debug, Clone, Copy, Message)]
 pub struct RestartMission;
 
-/// HUD request to open or close the in-game pause menu.
+/// HUD or Space request to pause or resume the simulation without opening a menu.
 #[derive(Debug, Clone, Copy, Message)]
-pub struct TogglePause;
+pub struct ToggleSimulationPause;
 
 /// HUD request to set the simulation speed (and unpause).
 #[derive(Debug, Clone, Copy, Message)]
@@ -368,18 +368,13 @@ pub struct ToggleBudgetPopup;
 #[derive(Debug, Clone, Copy, Message)]
 pub struct SelectSquad(pub Entity);
 
-/// Apply a `TogglePause` message by opening or closing the pause menu.
-fn handle_pause(
-    screen: Res<State<GameScreen>>,
-    mut next_screen: ResMut<NextState<GameScreen>>,
-    mut messages: MessageReader<TogglePause>,
+/// Apply a simulation-pause request without changing the visible game screen.
+fn handle_simulation_pause(
+    mut time: ResMut<Time<Virtual>>,
+    mut messages: MessageReader<ToggleSimulationPause>,
 ) {
     for _ in messages.read() {
-        match screen.get() {
-            GameScreen::Playing => next_screen.set(GameScreen::Paused),
-            GameScreen::Paused => next_screen.set(GameScreen::Playing),
-            GameScreen::MainMenu => {}
-        }
+        time.toggle();
     }
 }
 
@@ -391,6 +386,7 @@ fn handle_speed(
 ) {
     for speed in messages.read() {
         time.set_relative_speed(speed.0);
+        time.unpause();
         next_screen.set(GameScreen::Playing);
     }
 }
@@ -505,18 +501,14 @@ fn handle_select(
     }
 }
 
-/// Space opens or closes the in-game pause menu.
-fn toggle_pause(
+/// Space pauses or resumes the simulation without opening the pause menu.
+fn toggle_simulation_pause(
     screen: Res<State<GameScreen>>,
-    mut next_screen: ResMut<NextState<GameScreen>>,
+    mut pause_writer: MessageWriter<ToggleSimulationPause>,
     keyboard: Res<ButtonInput<KeyCode>>,
 ) {
-    if keyboard.just_pressed(KeyCode::Space) {
-        match screen.get() {
-            GameScreen::Playing => next_screen.set(GameScreen::Paused),
-            GameScreen::Paused => next_screen.set(GameScreen::Playing),
-            GameScreen::MainMenu => {}
-        }
+    if keyboard.just_pressed(KeyCode::Space) && *screen.get() == GameScreen::Playing {
+        pause_writer.write(ToggleSimulationPause);
     }
 }
 
