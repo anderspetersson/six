@@ -11,6 +11,7 @@ pub mod overlay;
 pub mod player;
 pub mod research;
 pub mod sigint;
+pub mod tactical;
 pub mod terrain;
 pub mod theme;
 pub mod world;
@@ -45,14 +46,26 @@ impl Plugin for GamePlugin {
             .init_resource::<enemy::WaveState>()
             .init_resource::<camera::CameraRig>()
             .init_resource::<overlay::OverlayPool>()
+            .init_resource::<tactical::TacticalState>()
+            .init_resource::<tactical::RosterState>()
             .init_state::<MissionStatus>()
             .add_message::<RestartMission>()
+            .add_message::<TogglePause>()
+            .add_message::<SetSpeed>()
+            .add_message::<ToggleSigint>()
+            .add_message::<ToggleResearchModal>()
+            .add_message::<BuyCommsUpgrade>()
+            .add_message::<BuyService>()
+            .add_message::<SelectSquad>()
             // Fixed-step simulation tick: one step per `TICK_HZ` of virtual
             // time. Pause and speed are handled by `Time<Virtual>`.
             .insert_resource(Time::<Fixed>::from_hz(TICK_HZ))
             .add_systems(
                 FixedUpdate,
                 (
+                    // Snapshot first: every other simulation system reads
+                    // the same `TacticalState` this tick.
+                    tactical::compute_tactical_state,
                     enemy::manage_waves,
                     player::move_squads,
                     enemy::enemy_ai,
@@ -94,15 +107,27 @@ impl Plugin for GamePlugin {
             )
             .configure_sets(
                 Update,
-                (GameSet::Input, GameSet::Lifecycle, GameSet::Terrain, GameSet::Overlay)
+                (
+                    GameSet::Input,
+                    GameSet::Lifecycle,
+                    GameSet::Terrain,
+                    GameSet::Overlay,
+                )
                     .chain(),
             )
             .add_systems(
                 Update,
                 (
                     toggle_pause,
+                    handle_pause,
+                    handle_speed,
                     sigint::toggle_sigint_view,
+                    handle_sigint_toggle,
                     research::toggle_research_modal,
+                    handle_research_toggle,
+                    handle_buy_comms,
+                    handle_buy_service,
+                    handle_select,
                     camera::camera_control,
                 )
                     .chain()
@@ -111,19 +136,24 @@ impl Plugin for GamePlugin {
             // `restart_mission` runs before `check_mission_status` so the
             // freshly reset mission is not immediately re-evaluated against
             // the old squads (their despawn commands have not flushed yet).
+            // `update_roster` runs before `despawn_dead` so a squad that
+            // dies this frame is captured into the roster before removal;
+            // both are ungated so `Dead` units are cleaned up while paused.
             .add_systems(
                 Update,
-                (restart_mission, check_mission_status.run_if(in_state(MissionStatus::InProgress)))
+                (
+                    restart_mission,
+                    tactical::update_roster,
+                    tactical::despawn_dead,
+                    check_mission_status.run_if(in_state(MissionStatus::InProgress)),
+                )
                     .chain()
                     .in_set(GameSet::Lifecycle),
             )
             .add_systems(Update, terrain::anchor_to_terrain.in_set(GameSet::Terrain))
             .add_systems(
                 Update,
-                (
-                    overlay::update_comms_overlay,
-                    sigint::update_sigint_overlay,
-                )
+                (overlay::update_comms_overlay, sigint::update_sigint_overlay)
                     .chain()
                     .in_set(GameSet::Overlay),
             )
@@ -131,7 +161,12 @@ impl Plugin for GamePlugin {
                 PostUpdate,
                 player::handle_input.after(bevy::transform::TransformSystems::Propagate),
             )
-            .add_systems(EguiPrimaryContextPass, hud::hud);
+            // HUD split into three sub-systems (each within Bevy's
+            // 16-parameter cap): top bar, side panel, and floating panels.
+            .add_systems(
+                EguiPrimaryContextPass,
+                (hud::hud_top_bar, hud::hud_side_panel, hud::hud_panels).chain(),
+            );
     }
 }
 
@@ -158,23 +193,12 @@ pub enum MissionStatus {
 
 /// Mission counters for M1: win/lose conditions and objectives. The
 /// outcome itself lives in `State<MissionStatus>`.
-#[derive(Resource)]
+#[derive(Resource, Default)]
 pub struct MissionState {
     pub squads_alive: usize,
     pub squads_total: usize,
     pub enemies_alive: usize,
     pub kills: u32,
-}
-
-impl Default for MissionState {
-    fn default() -> Self {
-        Self {
-            squads_alive: 0,
-            squads_total: 0,
-            enemies_alive: 0,
-            kills: 0,
-        }
-    }
 }
 
 /// Short event feed shown in the HUD (kills, losses, wave warnings).
@@ -197,6 +221,99 @@ impl EventLog {
 /// only write the message.
 #[derive(Debug, Clone, Copy, Message)]
 pub struct RestartMission;
+
+/// HUD request to toggle the simulation pause (`Time<Virtual>`).
+#[derive(Debug, Clone, Copy, Message)]
+pub struct TogglePause;
+
+/// HUD request to set the simulation speed (and unpause).
+#[derive(Debug, Clone, Copy, Message)]
+pub struct SetSpeed(pub f32);
+
+/// HUD request to toggle the SIGINT view.
+#[derive(Debug, Clone, Copy, Message)]
+pub struct ToggleSigint;
+
+/// HUD request to toggle the research-tree modal.
+#[derive(Debug, Clone, Copy, Message)]
+pub struct ToggleResearchModal;
+
+/// HUD request to buy one level of a communications branch.
+#[derive(Debug, Clone, Copy, Message)]
+pub struct BuyCommsUpgrade(pub usize);
+
+/// HUD request to buy the next service level.
+#[derive(Debug, Clone, Copy, Message)]
+pub struct BuyService;
+
+/// HUD request to select a squad (roster card click).
+#[derive(Debug, Clone, Copy, Message)]
+pub struct SelectSquad(pub Entity);
+
+/// Apply a `TogglePause` message: pause/resume `Time<Virtual>`.
+fn handle_pause(mut time: ResMut<Time<Virtual>>, mut messages: MessageReader<TogglePause>) {
+    for _ in messages.read() {
+        time.toggle();
+    }
+}
+
+/// Apply a `SetSpeed` message: set `Time<Virtual>` speed and unpause.
+fn handle_speed(mut time: ResMut<Time<Virtual>>, mut messages: MessageReader<SetSpeed>) {
+    for speed in messages.read() {
+        time.set_relative_speed(speed.0);
+        time.unpause();
+    }
+}
+
+/// Apply a `ToggleSigint` message.
+fn handle_sigint_toggle(
+    mut state: ResMut<sigint::SigintState>,
+    mut messages: MessageReader<ToggleSigint>,
+) {
+    for _ in messages.read() {
+        state.open = !state.open;
+    }
+}
+
+/// Apply a `ToggleResearchModal` message.
+fn handle_research_toggle(
+    mut research: ResMut<research::ResearchState>,
+    mut messages: MessageReader<ToggleResearchModal>,
+) {
+    for _ in messages.read() {
+        research.modal_open = !research.modal_open;
+    }
+}
+
+/// Apply a `BuyCommsUpgrade` message.
+fn handle_buy_comms(
+    mut research: ResMut<research::ResearchState>,
+    mut messages: MessageReader<BuyCommsUpgrade>,
+) {
+    for upgrade in messages.read() {
+        research.buy_comms(upgrade.0);
+    }
+}
+
+/// Apply a `BuyService` message.
+fn handle_buy_service(
+    mut research: ResMut<research::ResearchState>,
+    mut messages: MessageReader<BuyService>,
+) {
+    for _ in messages.read() {
+        research.buy_service();
+    }
+}
+
+/// Apply a `SelectSquad` message.
+fn handle_select(
+    mut player: ResMut<player::PlayerState>,
+    mut messages: MessageReader<SelectSquad>,
+) {
+    for selection in messages.read() {
+        player.selected = Some(selection.0);
+    }
+}
 
 /// Pause / resume the simulation by toggling `Time<Virtual>` (Space key).
 /// The `FixedUpdate` chain is gated on `in_state(MissionStatus::InProgress)`
@@ -244,6 +361,10 @@ fn restart_mission(
     *wave = enemy::WaveState::default();
     *player = player::PlayerState::default();
     *sigint = sigint::SigintState::default();
+    // `TacticalState`/`RosterState` self-heal on the next tick/frame
+    // (`compute_tactical_state` rebuilds, `update_roster` reconciles by
+    // squad id), so they need no reset here — keeping this system under
+    // Bevy's 16-parameter cap.
     log.entries.clear();
     log.push("Mission restarted — Wave 1 incoming".into());
     next_state.set_if_different(MissionStatus::InProgress);
@@ -264,22 +385,26 @@ fn restart_mission(
 /// `in_state(MissionStatus::InProgress)` so a finished mission is not
 /// re-evaluated. State changes go through `NextState`, which applies
 /// before `FixedUpdate`, so the simulation gate flips on the next frame.
+#[allow(clippy::too_many_arguments)]
 fn check_mission_status(
     mut mission: ResMut<MissionState>,
     mut log: ResMut<EventLog>,
     mut research: ResMut<research::ResearchState>,
     mut next_state: ResMut<NextState<MissionStatus>>,
     wave: Res<enemy::WaveState>,
-    squads: Query<&world::Squad>,
-    enemies: Query<&enemy::Enemy>,
+    roster: Res<tactical::RosterState>,
+    squads: Query<&world::Squad, Without<world::Dead>>,
+    enemies: Query<&enemy::Enemy, Without<world::Dead>>,
 ) {
-    let alive_squads = squads.iter().filter(|s| s.hp > 0).count();
-    let alive_enemies = enemies.iter().filter(|e| e.hp > 0).count();
+    // `Without<Dead>` excludes dead units; the roster keeps the total
+    // (including despawned `LOST` squads).
+    let alive_squads = squads.iter().count();
+    let alive_enemies = enemies.iter().count();
     mission.squads_alive = alive_squads;
     mission.enemies_alive = alive_enemies;
 
     if mission.squads_total == 0 {
-        mission.squads_total = squads.iter().count();
+        mission.squads_total = roster.entries.len();
     }
 
     // Fail condition: all squads eliminated.

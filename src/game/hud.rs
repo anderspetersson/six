@@ -18,92 +18,149 @@ use bevy_egui::egui::{
     Stroke, StrokeKind, UiBuilder, Vec2,
 };
 
-use super::enemy::{Enemy, FINAL_WAVE, WAVE_COOLDOWN, WavePhase, WaveState};
+use super::enemy::{FINAL_WAVE, WAVE_COOLDOWN, WavePhase, WaveState};
 use super::player::PlayerState;
 use super::research::{self, ResearchState};
 use super::sigint::{SigintState, detect_emitters};
+use super::tactical::{RosterState, TacticalState};
 use super::theme::{self, *};
-use super::world::{FRONT_LINE_X, HQ_POS, HQNode, Squad, UnitKind};
-use super::{EventLog, MissionState, MissionStatus, RestartMission, SimClock};
+use super::world::{FRONT_LINE_X, HQ_POS, UnitKind};
+use super::{
+    BuyCommsUpgrade, BuyService, EventLog, MissionState, MissionStatus, RestartMission,
+    SelectSquad, SetSpeed, SimClock, TogglePause, ToggleResearchModal, ToggleSigint,
+};
 
 #[allow(clippy::too_many_arguments)]
-pub fn hud(
+pub fn hud_top_bar(
     mut contexts: EguiContexts,
     clock: Res<SimClock>,
     mission: Res<MissionState>,
-    log: Res<EventLog>,
-    mut time: ResMut<Time<Virtual>>,
+    time: Res<Time<Virtual>>,
     mut restart_writer: MessageWriter<RestartMission>,
-    mut player: ResMut<PlayerState>,
-    mut sigint: ResMut<SigintState>,
-    squads: Query<(Entity, &Squad, &Transform)>,
-    enemies: Query<(&Enemy, &Transform)>,
-    hqs: Query<&HQNode>,
+    mut pause_writer: MessageWriter<TogglePause>,
+    mut speed_writer: MessageWriter<SetSpeed>,
+    mut sigint_writer: MessageWriter<ToggleSigint>,
+    mut research_writer: MessageWriter<ToggleResearchModal>,
+    sigint: Res<SigintState>,
     wave: Res<WaveState>,
-    mut research: ResMut<ResearchState>,
+    research: Res<ResearchState>,
     status: Res<State<MissionStatus>>,
-    world: Res<bevytiles::config::WorldConfig>,
 ) {
+    // The HUD only reads state and writes messages (issue #19): every
+    // action — pause, speed, SIGINT/research toggles, purchases, and
+    // squad selection — goes through a `MessageWriter`, never a
+    // `ResMut` on gameplay resources. Split into three sub-systems
+    // so each stays within Bevy's 16-parameter cap.
     let Ok(ctx) = contexts.ctx_mut() else {
         return;
     };
     theme::apply_theme(ctx);
-
     let viewport = ctx.viewport_rect();
     let mut ui = egui::Ui::new(
         ctx.clone(),
         "main".into(),
         UiBuilder::new().max_rect(viewport),
     );
-
     draw_top_bar(
         &mut ui,
-        &mut time,
+        &time,
         &clock,
         &mission,
         &wave,
-        &mut sigint,
-        &mut research,
+        &sigint,
+        &research,
         &mut restart_writer,
+        &mut pause_writer,
+        &mut speed_writer,
+        &mut sigint_writer,
+        &mut research_writer,
         &status,
     );
+}
 
+#[allow(clippy::too_many_arguments)]
+pub fn hud_side_panel(
+    mut contexts: EguiContexts,
+    mission: Res<MissionState>,
+    log: Res<EventLog>,
+    mut select_writer: MessageWriter<SelectSquad>,
+    player: Res<PlayerState>,
+    wave: Res<WaveState>,
+    research: Res<ResearchState>,
+    tactical: Res<TacticalState>,
+    roster: Res<RosterState>,
+    world: Res<bevytiles::config::WorldConfig>,
+) {
+    let Ok(ctx) = contexts.ctx_mut() else {
+        return;
+    };
+    theme::apply_theme(ctx);
+    let viewport = ctx.viewport_rect();
+    let mut ui = egui::Ui::new(
+        ctx.clone(),
+        "main".into(),
+        UiBuilder::new().max_rect(viewport),
+    );
     draw_side_panel(
         &mut ui,
         &mission,
         &wave,
-        &mut player,
-        &squads,
-        &enemies,
-        &hqs,
+        &player,
+        &tactical,
+        &roster,
         &research,
         &log,
         &world,
+        &mut select_writer,
     );
-
     draw_bottom_bar(&mut ui);
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn hud_panels(
+    mut contexts: EguiContexts,
+    mission: Res<MissionState>,
+    mut restart_writer: MessageWriter<RestartMission>,
+    mut sigint_writer: MessageWriter<ToggleSigint>,
+    mut research_writer: MessageWriter<ToggleResearchModal>,
+    mut buy_comms_writer: MessageWriter<BuyCommsUpgrade>,
+    mut buy_service_writer: MessageWriter<BuyService>,
+    sigint: Res<SigintState>,
+    research: Res<ResearchState>,
+    tactical: Res<TacticalState>,
+    status: Res<State<MissionStatus>>,
+) {
+    let Ok(ctx) = contexts.ctx_mut() else {
+        return;
+    };
+    theme::apply_theme(ctx);
+    let viewport = ctx.viewport_rect();
+    let ui = egui::Ui::new(
+        ctx.clone(),
+        "main".into(),
+        UiBuilder::new().max_rect(viewport),
+    );
 
     // Floating SIGINT panel (issue #1): bottom-left tactical RF analyzer.
     // Drawn before modals so any open modal backdrop dims it cleanly.
+    // Sensor positions and live enemies come from the `TacticalState`
+    // snapshot, not fresh queries.
     if sigint.open && research.level(research::EW_SENSORS) > 0 {
-        let squad_positions: Vec<Vec3> = squads
+        let squad_positions: Vec<Vec3> =
+            tactical.sensor_positions.iter().map(|(_, p)| *p).collect();
+        let enemy_list: Vec<(Vec3, bool, u32)> = tactical
+            .enemies
             .iter()
-            .filter(|(_, s, _)| s.hp > 0 && s.kind.has_sensors())
-            .map(|(_, _, t)| t.translation)
+            .map(|e| (e.position, e.ew, e.wave))
             .collect();
-        let enemy_list: Vec<(Vec3, bool, u32)> = enemies
-            .iter()
-            .filter(|(e, _)| e.hp > 0)
-            .map(|(e, t)| (t.translation, e.ew, e.wave))
-            .collect();
-        let reports = detect_emitters(&squad_positions, &enemy_list, research.sensor_range());
+        let reports = detect_emitters(&squad_positions, &enemy_list, tactical.sensor_range);
 
         egui::Area::new(egui::Id::new("sigint"))
             .anchor(Align2::LEFT_BOTTOM, [12.0, -44.0])
             .constrain_to(viewport)
             .order(egui::Order::Middle)
             .show(&ui, |ui| {
-                draw_sigint_panel(ui, &reports, research.sensor_range(), &mut sigint);
+                draw_sigint_panel(ui, &reports, tactical.sensor_range, &mut sigint_writer);
             });
     }
 
@@ -119,7 +176,13 @@ pub fn hud(
             .show(&ui, |ui| {
                 theme::modal_frame(ACCENT_CYAN).show(ui, |ui| {
                     ui.set_width(modal_w);
-                    research_modal(ui, &mut research);
+                    research_modal(
+                        ui,
+                        &research,
+                        &mut buy_comms_writer,
+                        &mut buy_service_writer,
+                        &mut research_writer,
+                    );
                 });
             });
     }
@@ -130,15 +193,20 @@ pub fn hud(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_top_bar(
     ui: &mut egui::Ui,
-    time: &mut Time<Virtual>,
+    time: &Time<Virtual>,
     clock: &SimClock,
     mission: &MissionState,
     wave: &WaveState,
-    sigint: &mut SigintState,
-    research: &mut ResearchState,
+    sigint: &SigintState,
+    research: &ResearchState,
     restart_writer: &mut MessageWriter<RestartMission>,
+    pause_writer: &mut MessageWriter<TogglePause>,
+    speed_writer: &mut MessageWriter<SetSpeed>,
+    sigint_writer: &mut MessageWriter<ToggleSigint>,
+    research_writer: &mut MessageWriter<ToggleResearchModal>,
     status: &State<MissionStatus>,
 ) {
     egui::Panel::top("top_bar")
@@ -177,11 +245,7 @@ fn draw_top_bar(
                 let secs = time.elapsed().as_secs_f64();
                 let running = !time.is_paused();
                 let (dot_rect, _) = ui.allocate_exact_size(Vec2::new(8.0, 8.0), Sense::hover());
-                let dot_color = if running {
-                    ACCENT_GREEN
-                } else {
-                    ACCENT_AMBER
-                };
+                let dot_color = if running { ACCENT_GREEN } else { ACCENT_AMBER };
                 ui.painter()
                     .circle_filled(dot_rect.center(), 3.5, dot_color);
                 if running {
@@ -201,9 +265,9 @@ fn draw_top_bar(
                 );
                 ui.label(
                     RichText::new(format!("T+{}", clock.tick))
-                    .size(10.0)
-                    .color(TEXT_MUTED)
-                    .family(FontFamily::Monospace),
+                        .size(10.0)
+                        .color(TEXT_MUTED)
+                        .family(FontFamily::Monospace),
                 );
 
                 theme::toolbar_divider(ui, 24.0);
@@ -228,11 +292,7 @@ fn draw_top_bar(
 
                 // Simulation playback controls (pause/speed via `Time<Virtual>`).
                 let play_label = if running { "PAUSE" } else { "RESUME" };
-                let play_accent = if running {
-                    ACCENT_CYAN
-                } else {
-                    ACCENT_AMBER
-                };
+                let play_accent = if running { ACCENT_CYAN } else { ACCENT_AMBER };
                 if theme::action_button(
                     ui,
                     play_label,
@@ -242,7 +302,7 @@ fn draw_top_bar(
                 )
                 .clicked()
                 {
-                    time.toggle();
+                    pause_writer.write(TogglePause);
                 }
 
                 // Segmented speed selector.
@@ -277,8 +337,7 @@ fn draw_top_bar(
                                 .corner_radius(CornerRadius::same(4))
                                 .min_size(Vec2::new(30.0, 20.0));
                                 if ui.add(btn).clicked() {
-                                    time.set_relative_speed(speed);
-                                    time.unpause();
+                                    speed_writer.write(SetSpeed(speed));
                                 }
                             }
                         });
@@ -326,7 +385,7 @@ fn draw_top_bar(
                     )
                     .clicked()
                     {
-                        research.modal_open = !research.modal_open;
+                        research_writer.write(ToggleResearchModal);
                     }
 
                     // SIGINT button or compact locked indicator.
@@ -340,7 +399,7 @@ fn draw_top_bar(
                         )
                         .clicked()
                         {
-                            sigint.open = !sigint.open;
+                            sigint_writer.write(ToggleSigint);
                         }
                     } else {
                         theme::status_pill(
@@ -361,14 +420,17 @@ fn draw_side_panel(
     ui: &mut egui::Ui,
     mission: &MissionState,
     wave: &WaveState,
-    player: &mut PlayerState,
-    squads: &Query<(Entity, &Squad, &Transform)>,
-    enemies: &Query<(&Enemy, &Transform)>,
-    hqs: &Query<&HQNode>,
+    player: &PlayerState,
+    tactical: &TacticalState,
+    roster: &RosterState,
     research: &ResearchState,
     log: &EventLog,
     world: &bevytiles::config::WorldConfig,
+    select_writer: &mut MessageWriter<SelectSquad>,
 ) {
+    // Roster comes from `RosterState` (includes `LOST` squads whose
+    // entities were despawned); sensor/link data comes from the
+    // `TacticalState` snapshot — neither is recomputed here.
     egui::Panel::right("mission")
         .default_size(304.0)
         .min_size(276.0)
@@ -441,8 +503,8 @@ fn draw_side_panel(
                     // Wave progress rail.
                     draw_wave_rail(ui, wave);
 
-                    // Active EW Jamming alert banner.
-                    let ew_alive = enemies.iter().filter(|(e, _)| e.hp > 0 && e.ew).count();
+                    // Active EW Jamming alert banner (live only, from snapshot).
+                    let ew_alive = tactical.ew_count();
                     if ew_alive > 0 {
                         ui.add_space(4.0);
                         theme::card_frame(with_alpha(ACCENT_RED, 28), with_alpha(ACCENT_RED, 140))
@@ -471,32 +533,20 @@ fn draw_side_panel(
                         ACCENT_GREEN,
                         Some("CLICK TO SELECT"),
                     );
-                    let link_range = research.link_range();
-                    let sensor_positions: Vec<Vec3> = squads
-                        .iter()
-                        .filter(|(_, s, _)| s.hp > 0 && s.kind.has_sensors())
-                        .map(|(_, _, t)| t.translation)
-                        .collect();
-
-                    // Sort squads stably by ID so cards never jump between frames.
-                    let mut sorted_squads: Vec<(Entity, &Squad, &Transform)> =
-                        squads.iter().collect();
-                    sorted_squads.sort_by_key(|(_, s, _)| s.id);
-
-                    for (ent, squad, transform) in sorted_squads {
-                        let dead = squad.hp <= 0;
-                        let selected = player.selected == Some(ent);
-                        let linked = if squad.kind.has_sensors() {
+                    let link_range = tactical.link_range;
+                    // Entries are already sorted by ID by `update_roster`.
+                    for entry in &roster.entries {
+                        let dead = entry.dead;
+                        let selected = player.selected == Some(entry.entity);
+                        let linked = if entry.kind.has_sensors() {
                             true
                         } else {
-                            sensor_positions
-                                .iter()
-                                .any(|sp| transform.translation.distance(*sp) <= link_range)
+                            tactical.linked(entry.position)
                         };
-                        if draw_unit_card(ui, squad, selected, dead, linked, research, world)
+                        if draw_unit_card(ui, entry, selected, dead, linked, research, world)
                             && !dead
                         {
-                            player.selected = Some(ent);
+                            select_writer.write(SelectSquad(entry.entity));
                         }
                         ui.add_space(4.0);
                     }
@@ -508,7 +558,7 @@ fn draw_side_panel(
                         ui,
                         "NETWORK",
                         ACCENT_CYAN,
-                        Some(&format!("{} HQ", hqs.iter().count())),
+                        Some(&format!("{} HQ", tactical.hq_positions.len())),
                     );
                     let jam_pct = if research.jam_immune() {
                         "100%"
@@ -699,14 +749,14 @@ fn draw_wave_rail(ui: &mut egui::Ui, wave: &WaveState) {
 
 fn draw_unit_card(
     ui: &mut egui::Ui,
-    squad: &Squad,
+    entry: &super::tactical::RosterEntry,
     selected: bool,
     dead: bool,
     linked: bool,
     research: &ResearchState,
     world: &bevytiles::config::WorldConfig,
 ) -> bool {
-    let (role_short, role_color) = match squad.kind {
+    let (role_short, role_color) = match entry.kind {
         UnitKind::Infantry => ("INF", ACCENT_CYAN),
         UnitKind::Mortar => ("MRT", ACCENT_AMBER),
         UnitKind::Artillery => ("ART", ACCENT_ORANGE),
@@ -740,7 +790,7 @@ fn draw_unit_card(
                 with_alpha(role_col, 100),
             );
             ui.label(
-                RichText::new(squad.name)
+                RichText::new(entry.name)
                     .size(12.0)
                     .strong()
                     .color(if dead { TEXT_MUTED } else { TEXT_PRIMARY }),
@@ -762,7 +812,7 @@ fn draw_unit_card(
                         with_alpha(ACCENT_CYAN, 36),
                         with_alpha(ACCENT_CYAN, 160),
                     );
-                } else if !squad.kind.has_sensors() {
+                } else if !entry.kind.has_sensors() {
                     if linked {
                         theme::status_pill(
                             ui,
@@ -785,22 +835,22 @@ fn draw_unit_card(
         });
 
         ui.add_space(4.0);
-        theme::hp_bar(ui, squad.hp, squad.max_hp, 12.0);
+        theme::hp_bar(ui, entry.hp, entry.max_hp, 12.0);
 
         if !dead {
             ui.add_space(3.0);
             ui.label(
                 RichText::new(format!(
                     "DMG {}  ·  RNG {:.0}  ·  SPD {:.1}",
-                    squad.kind.damage(research),
-                    squad.kind.attack_range(research),
-                    squad.kind.move_speed(research),
+                    entry.kind.damage(research),
+                    entry.kind.attack_range(research),
+                    entry.kind.move_speed(research),
                 ))
                 .size(9.8)
                 .color(TEXT_SECONDARY)
                 .family(FontFamily::Monospace),
             );
-            let (status_text, status_color) = if let Some(dest) = squad.destination {
+            let (status_text, status_color) = if let Some(dest) = entry.destination {
                 (
                     format!(
                         "→ MOVE ({:.0}, {:.0})",
@@ -809,7 +859,7 @@ fn draw_unit_card(
                     ),
                     ACCENT_CYAN,
                 )
-            } else if !squad.kind.has_sensors() && !linked {
+            } else if !entry.kind.has_sensors() && !linked {
                 ("NO SPOTTER — CANNOT FIRE".to_owned(), ACCENT_AMBER)
             } else {
                 ("HOLDING POSITION".to_owned(), TEXT_MUTED)
@@ -829,7 +879,7 @@ fn draw_unit_card(
     let resp = ui
         .interact(
             inner.response.rect,
-            egui::Id::new(("unit_card", squad.id)),
+            egui::Id::new(("unit_card", entry.id)),
             Sense::click(),
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -868,7 +918,7 @@ fn draw_sigint_panel(
     ui: &mut egui::Ui,
     reports: &[super::sigint::EmitterReport],
     sensor_range: f32,
-    sigint: &mut SigintState,
+    sigint_writer: &mut MessageWriter<ToggleSigint>,
 ) {
     theme::floating_panel_frame(ACCENT_PURPLE).show(ui, |ui| {
         ui.set_width(320.0);
@@ -886,7 +936,7 @@ fn draw_sigint_panel(
                 if theme::action_button(ui, "✕", TEXT_SECONDARY, false, Vec2::new(22.0, 20.0))
                     .clicked()
                 {
-                    sigint.open = false;
+                    sigint_writer.write(ToggleSigint);
                 }
                 theme::status_pill(
                     ui,
@@ -1078,7 +1128,13 @@ fn branch_accent(branch: usize) -> Color32 {
 /// The research-tree modal (issue #2): dimmed scrim, 2×3 Communications
 /// cards with segmented level bars, connected Services pipeline, and
 /// live battalion stat chips.
-fn research_modal(ui: &mut egui::Ui, research: &mut ResearchState) {
+fn research_modal(
+    ui: &mut egui::Ui,
+    research: &ResearchState,
+    buy_comms_writer: &mut MessageWriter<BuyCommsUpgrade>,
+    buy_service_writer: &mut MessageWriter<BuyService>,
+    research_writer: &mut MessageWriter<ToggleResearchModal>,
+) {
     // Header.
     ui.horizontal(|ui| {
         let (bar, _) = ui.allocate_exact_size(Vec2::new(4.0, 26.0), Sense::hover());
@@ -1109,7 +1165,7 @@ fn research_modal(ui: &mut egui::Ui, research: &mut ResearchState) {
             )
             .clicked()
             {
-                research.modal_open = false;
+                research_writer.write(ToggleResearchModal);
             }
             theme::status_pill(
                 ui,
@@ -1138,10 +1194,10 @@ fn research_modal(ui: &mut egui::Ui, research: &mut ResearchState) {
 
     ui.columns_const(|[left, right]| {
         for i in 0..3 {
-            comms_card(left, research, i);
+            comms_card(left, research, buy_comms_writer, i);
         }
         for i in 3..6 {
-            comms_card(right, research, i);
+            comms_card(right, research, buy_comms_writer, i);
         }
     });
 
@@ -1225,7 +1281,7 @@ fn research_modal(ui: &mut egui::Ui, research: &mut ResearchState) {
                 if theme::action_button(ui, label, ACCENT_AMBER, affordable, Vec2::new(260.0, 28.0))
                     .clicked()
                 {
-                    research.buy_service();
+                    buy_service_writer.write(BuyService);
                 }
             });
             if !affordable {
@@ -1326,7 +1382,12 @@ fn stat_chip(ui: &mut egui::Ui, key: &str, value: &str, color: Color32) {
 
 /// One Communications card: accent border, name, painted level pips,
 /// effect text, and modern upgrade action button.
-fn comms_card(ui: &mut egui::Ui, research: &mut ResearchState, branch: usize) {
+fn comms_card(
+    ui: &mut egui::Ui,
+    research: &ResearchState,
+    buy_comms_writer: &mut MessageWriter<BuyCommsUpgrade>,
+    branch: usize,
+) {
     let name = research::COMMS_BRANCHES[branch];
     let lvl = research.level(branch);
     let maxed = lvl >= research::COMMS_MAX_LEVEL;
@@ -1392,7 +1453,7 @@ fn comms_card(ui: &mut egui::Ui, research: &mut ResearchState, branch: usize) {
                     )
                     .clicked()
                     {
-                        research.buy_comms(branch);
+                        buy_comms_writer.write(BuyCommsUpgrade(branch));
                     }
                 });
                 if !affordable {

@@ -4,10 +4,10 @@
 //! field halves the attack damage of any squad inside its radius and paints
 //! overlapping links dark red on the comms overlay.
 
+use super::TICK_HZ;
 use super::research::ResearchState;
 use super::terrain::{GroundAnchored, shift};
-use super::TICK_HZ;
-use super::world::{MAP_EXTENT, Squad, UnitKind};
+use super::world::{Dead, Health, MAP_EXTENT, Squad, UnitKind};
 use bevy::prelude::*;
 
 /// Enemies per wave: wave 1 = 3, grows by 1 each wave.
@@ -38,10 +38,10 @@ pub const JAM_RADIUS: f32 = 9.0;
 
 /// A hostile unit — a flat red X map-symbol icon (issue #12).
 /// EW units project a jamming field and get the maroon/arcs variant.
+/// `Health` (hp / max_hp) and the `Jammer` marker live on separate
+/// capability components (see `world`), not on this struct.
 #[derive(Component)]
 pub struct Enemy {
-    pub hp: i32,
-    pub max_hp: i32,
     pub attack_range: f32,
     pub attack_damage: i32,
     pub move_speed: f32,
@@ -91,11 +91,9 @@ fn spawn_one(
     ew: bool,
 ) {
     let hp = wave_hp(wave);
-    commands.spawn((
+    let base = (
         GroundAnchored { offset: 0.2 },
         Enemy {
-            hp,
-            max_hp: hp,
             attack_range: 5.0,
             attack_damage: wave_damage(wave),
             move_speed: wave_speed(wave),
@@ -104,6 +102,8 @@ fn spawn_one(
             ew,
             wave,
         },
+        super::world::Health { hp, max_hp: hp },
+        super::world::Faction::Hostile,
         Name::new(format!("Enemy W{} {}", wave, idx + 1)),
         Transform::from_translation(shift(world, pos)).with_scale(if ew {
             Vec3::new(4.0, 1.0, 4.0)
@@ -116,7 +116,12 @@ fn spawn_one(
         } else {
             icons.enemy.clone()
         }),
-    ));
+    );
+    if ew {
+        commands.spawn((base, super::world::Jammer));
+    } else {
+        commands.spawn(base);
+    }
 }
 
 /// Spawn position of the `i`-th enemy of a wave of `n` enemies: a
@@ -170,12 +175,13 @@ pub fn manage_waves(
     mut commands: Commands,
     mut log: ResMut<super::EventLog>,
     mut wave: ResMut<WaveState>,
-    enemies: Query<&Enemy>,
+    tactical: Res<super::tactical::TacticalState>,
     icons: Res<super::icons::IconSet>,
     world: Res<bevytiles::config::WorldConfig>,
 ) {
     if wave.phase == WavePhase::Active {
-        let alive = enemies.iter().filter(|e| e.hp > 0).count();
+        // Live enemies only: the snapshot already excludes `Dead` units.
+        let alive = tactical.enemies.len();
         if alive == 0 && wave.wave < FINAL_WAVE {
             wave.phase = WavePhase::Cooldown;
             wave.cooldown = WAVE_COOLDOWN;
@@ -208,33 +214,26 @@ pub fn manage_waves(
 }
 
 /// Enemies move toward their nearest living squad (with separation so they
-/// don't stack), face their target, and are despawned when dead.
+/// don't stack). Dead enemies are marked `Dead` by `resolve_combat` and
+/// removed by `despawn_dead`; targets come from the `TacticalState`
+/// snapshot, which already excludes `Dead` squads.
+#[allow(clippy::type_complexity)]
 pub fn enemy_ai(
-    mut commands: Commands,
-    // Without<> makes the two queries archetype-disjoint (Enemy vs Squad),
-    // so reading Transform for squads and writing Transform for enemies
-    // in one system no longer conflicts (B0001).
-    mut enemies: Query<(Entity, &mut Enemy, &mut Transform), Without<Squad>>,
-    squads: Query<(&Squad, &Transform), Without<Enemy>>,
+    mut enemies: Query<
+        (Entity, &mut Enemy, &mut Transform),
+        (Without<Squad>, Without<super::world::Dead>),
+    >,
+    tactical: Res<super::tactical::TacticalState>,
     world: Res<bevytiles::config::WorldConfig>,
 ) {
     // Fixed timestep: one step of movement per `FixedUpdate` run.
     let dt = 1.0 / TICK_HZ as f32;
-    let targets: Vec<Vec3> = squads
-        .iter()
-        .filter(|(s, _)| s.hp > 0)
-        .map(|(_, t)| t.translation)
-        .collect();
+    let targets: Vec<Vec3> = tactical.squads.iter().map(|s| s.position).collect();
     if targets.is_empty() {
         return;
     }
     let positions: Vec<Vec3> = enemies.iter().map(|(_, _, t)| t.translation).collect();
-    let mut to_remove = Vec::new();
-    for (ent, enemy, mut transform) in enemies.iter_mut() {
-        if enemy.hp <= 0 {
-            to_remove.push(ent);
-            continue;
-        }
+    for (_ent, enemy, mut transform) in enemies.iter_mut() {
         // Movement is XZ-only: Y is set by `anchor_to_terrain`.
         let mut best_dist = f32::MAX;
         let mut best_pos = None;
@@ -277,9 +276,6 @@ pub fn enemy_ai(
                 .clamp(-MAP_EXTENT, MAP_EXTENT)
                 + world.origin_offset.z;
         }
-    }
-    for ent in to_remove {
-        commands.entity(ent).despawn();
     }
 }
 
@@ -375,7 +371,11 @@ pub fn can_engage_enemy(
 ///   within `link_range` that has sensor range to the enemy.
 ///
 /// Shared contacts deal +1 damage. Kills grant XP and spawn feedback
-/// bursts; dead enemies are despawned by `enemy_ai`.
+/// bursts. When a unit's `Health` reaches zero it is marked `Dead`
+/// (and `despawn_dead` removes it); this system never despawns directly.
+/// All positions and ranges come from the `TacticalState` snapshot
+/// built by `compute_tactical_state`, so no live-unit query is
+/// recomputed here and `Without<Dead>` replaces `hp > 0` checks.
 #[allow(clippy::too_many_arguments)]
 pub fn resolve_combat(
     mut commands: Commands,
@@ -383,64 +383,41 @@ pub fn resolve_combat(
     mut log: ResMut<super::EventLog>,
     mut research: ResMut<ResearchState>,
     effect_assets: Res<super::effects::EffectAssets>,
-    mut enemies: Query<(Entity, &mut Enemy, &Transform)>,
-    mut squads: Query<(Entity, &mut Squad, &Transform)>,
+    tactical: Res<super::tactical::TacticalState>,
+    mut enemies: Query<(Entity, &mut Enemy, &mut Health, &Transform), Without<Dead>>,
+    mut squads: Query<(Entity, &mut Squad, &mut Health, &Transform), Without<Dead>>,
 ) {
     // Fixed timestep: one damage/cooldown tick per `FixedUpdate` run.
     let dt = 1.0 / TICK_HZ as f32;
-    let link_range = research.link_range();
-    let spotter_range = research.squad_attack_range().max(research.sensor_range());
-    let enemy_info: Vec<(Vec3, bool)> = enemies
-        .iter()
-        .filter(|(_, e, _)| e.hp > 0)
-        .map(|(_, e, t)| (t.translation, e.ew))
-        .collect();
-    let enemy_positions: Vec<(Entity, Vec3)> = enemies
-        .iter()
-        .filter(|(_, e, _)| e.hp > 0)
-        .map(|(ent, _, t)| (ent, t.translation))
-        .collect();
-    // Only live units that carry sensors can spot targets and share contacts.
-    let sensor_positions: Vec<(Entity, Vec3)> = squads
-        .iter()
-        .filter(|(_, s, _)| s.hp > 0 && s.kind.has_sensors())
-        .map(|(ent, _, t)| (ent, t.translation))
-        .collect();
+    let link_range = tactical.link_range;
+    let spotter_range = tactical.spotter_range;
 
     // Friendly units fire (cooldown-gated).
-    for (ent, mut squad, squad_transform) in squads.iter_mut() {
-        if squad.hp <= 0 {
-            continue;
-        }
+    for (ent, mut squad, _health, squad_transform) in squads.iter_mut() {
         squad.attack_timer -= dt;
         if squad.attack_timer > 0.0 {
             continue;
         }
         let sq_pos = squad_transform.translation;
         let range = squad.kind.attack_range(&research);
-        // Other live sensor-capable units whose spotted contacts can be shared.
-        let other_spotters: Vec<Vec3> = sensor_positions
-            .iter()
-            .filter(|(e, _)| *e != ent)
-            .map(|(_, p)| *p)
-            .collect();
+        let other_spotters = tactical.other_sensor_positions(ent);
         let mut best_dist = f32::MAX;
         let mut best_enemy: Option<Entity> = None;
         let mut best_shared = false;
-        for (eent, epos) in &enemy_positions {
+        for esnap in &tactical.enemies {
             if let Some(shared) = can_engage_enemy(
                 squad.kind,
                 sq_pos,
-                *epos,
+                esnap.position,
                 range,
                 spotter_range,
                 &other_spotters,
                 link_range,
             ) {
-                let d = sq_pos.distance(*epos);
+                let d = sq_pos.distance(esnap.position);
                 if d < best_dist {
                     best_dist = d;
-                    best_enemy = Some(*eent);
+                    best_enemy = Some(esnap.entity);
                     best_shared = shared;
                 }
             }
@@ -449,22 +426,29 @@ pub fn resolve_combat(
             continue;
         };
         let base_dmg = squad.kind.damage(&research);
-        let mut dmg = research.jammed_damage(base_dmg, jammed(sq_pos, &enemy_info));
+        let mut dmg = research.jammed_damage(base_dmg, tactical.jammed(sq_pos));
         if best_shared {
             dmg += 1;
         } // shared sensor contact: +1 damage
-        let Ok((_, mut enemy, et)) = enemies.get_mut(eent) else {
+        let Ok((_, _enemy, mut enemy_health, et)) = enemies.get_mut(eent) else {
             continue;
         };
-        enemy.hp -= dmg;
+        enemy_health.hp -= dmg;
         squad.attack_timer = squad.kind.attack_cooldown(&research);
         let tracer_mat = match squad.kind {
             UnitKind::Infantry => effect_assets.tracer_infantry.clone(),
             UnitKind::Mortar => effect_assets.tracer_mortar.clone(),
             UnitKind::Artillery => effect_assets.tracer_artillery.clone(),
         };
-        super::effects::spawn_tracer(&mut commands, &effect_assets, sq_pos, et.translation, tracer_mat);
-        if enemy.hp <= 0 {
+        super::effects::spawn_tracer(
+            &mut commands,
+            &effect_assets,
+            sq_pos,
+            et.translation,
+            tracer_mat,
+        );
+        if enemy_health.hp <= 0 {
+            commands.entity(eent).insert(Dead);
             research.grant_xp(super::research::XP_PER_KILL);
             mission.kills += 1;
             super::effects::spawn_burst(
@@ -482,10 +466,7 @@ pub fn resolve_combat(
     }
 
     // Enemies attack nearest in-range squad (cooldown-gated).
-    for (_ent, mut enemy, enemy_transform) in enemies.iter_mut() {
-        if enemy.hp <= 0 {
-            continue;
-        }
+    for (_ent, mut enemy, _enemy_health, enemy_transform) in enemies.iter_mut() {
         enemy.attack_timer -= dt;
         if enemy.attack_timer > 0.0 {
             continue;
@@ -493,10 +474,7 @@ pub fn resolve_combat(
         let epos = enemy_transform.translation;
         let mut best_dist = f32::MAX;
         let mut best_entity: Option<Entity> = None;
-        for (ent, squad, squad_transform) in squads.iter() {
-            if squad.hp <= 0 {
-                continue;
-            }
+        for (ent, _squad, _health, squad_transform) in squads.iter() {
             let d = epos.distance(squad_transform.translation);
             if d <= enemy.attack_range && d < best_dist {
                 best_dist = d;
@@ -504,11 +482,10 @@ pub fn resolve_combat(
             }
         }
         if let Some(ent) = best_entity {
-            let Ok((_, mut squad, st)) = squads.get_mut(ent) else {
+            let Ok((_, squad, mut health, st)) = squads.get_mut(ent) else {
                 continue;
             };
-            let was_alive = squad.hp > 0;
-            squad.hp = (squad.hp - enemy.attack_damage).max(0);
+            health.hp = (health.hp - enemy.attack_damage).max(0);
             enemy.attack_timer = enemy.attack_cooldown;
             super::effects::spawn_burst(
                 &mut commands,
@@ -516,7 +493,8 @@ pub fn resolve_combat(
                 st.translation,
                 effect_assets.burst_squad.clone(),
             );
-            if was_alive && squad.hp == 0 {
+            if health.hp == 0 {
+                commands.entity(ent).insert(Dead);
                 log.push(format!("✖ {} lost", squad.name));
             }
         }

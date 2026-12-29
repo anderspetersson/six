@@ -2,8 +2,8 @@
 //! Selection uses a camera ray (viewport_to_world) against the y=0 plane,
 //! so clicks land where the player points even at an angle.
 
-use super::research::ResearchState;
 use super::TICK_HZ;
+use super::research::ResearchState;
 use super::terrain::{FALLBACK_GROUND_Y, ground_y};
 use super::world::{MAP_EXTENT, Squad};
 use bevy::prelude::*;
@@ -91,7 +91,10 @@ pub fn handle_input(
     grids: Res<bevytiles::height::HeightGrids>,
     world: Res<bevytiles::config::WorldConfig>,
     anchor: Res<bevytiles::config::TerrainAnchor>,
-    mut squads: Query<(Entity, &mut Squad, &Transform)>,
+    // `Without<Dead>` excludes dead squads (no `hp > 0` checks);
+    // `get_mut` on a dead entity simply returns `Err`, so selection
+    // and move orders never apply to dead units.
+    mut squads: Query<(Entity, &mut Squad, &Transform), Without<super::world::Dead>>,
 ) {
     if keyboard.just_pressed(KeyCode::Escape) || mouse.just_pressed(MouseButton::Right) {
         player.selected = None;
@@ -137,10 +140,7 @@ pub fn handle_input(
 
     // Squad click wins over a move order.
     let mut best: Option<(Entity, f32)> = None;
-    for (ent, squad, transform) in squads.iter() {
-        if squad.hp <= 0 {
-            continue;
-        }
+    for (ent, _squad, transform) in squads.iter() {
         let d = transform.translation.distance(point);
         if d <= 3.0 && best.is_none_or(|(_, bd)| d < bd) {
             best = Some((ent, d));
@@ -152,7 +152,6 @@ pub fn handle_input(
     }
     if let Some(ent) = player.selected
         && let Ok((_, mut squad, _)) = squads.get_mut(ent)
-        && squad.hp > 0
     {
         squad.destination = Some(point);
     }
@@ -161,32 +160,17 @@ pub fn handle_input(
 /// Move squads toward their ordered destinations, keeping APP-6(E)
 /// symbols upright (north-up). Units halt when they can engage an
 /// enemy so they fire instead of walking past it. Runs once per
-/// `FixedUpdate` step, so movement uses the fixed timestep.
+/// `FixedUpdate` step, so movement uses the fixed timestep. Live
+/// enemies and sensor positions come from the `TacticalState`
+/// snapshot built by `compute_tactical_state`; `Without<Dead>`
+/// replaces the old `hp > 0` filters.
 pub fn move_squads(
     research: Res<ResearchState>,
-    // Without<> makes the two queries archetype-disjoint (Enemy vs Squad),
-    // so reading Transform for enemies and writing Transform for squads
-    // in one system no longer conflicts (B0001).
-    mut squads: Query<(Entity, &mut Squad, &mut Transform), Without<super::enemy::Enemy>>,
-    enemies: Query<(&super::enemy::Enemy, &Transform), Without<Squad>>,
+    tactical: Res<super::tactical::TacticalState>,
+    mut squads: Query<(Entity, &mut Squad, &mut Transform), Without<super::world::Dead>>,
 ) {
     let dt = 1.0 / TICK_HZ as f32;
-    let link_range = research.link_range();
-    let spotter_range = research.squad_attack_range().max(research.sensor_range());
-    let live_enemies: Vec<Vec3> = enemies
-        .iter()
-        .filter(|(e, _)| e.hp > 0)
-        .map(|(_, t)| t.translation)
-        .collect();
-    let sensor_positions: Vec<(Entity, Vec3)> = squads
-        .iter()
-        .filter(|(_, s, _)| s.hp > 0 && s.kind.has_sensors())
-        .map(|(ent, _, t)| (ent, t.translation))
-        .collect();
     for (ent, mut squad, mut transform) in squads.iter_mut() {
-        if squad.hp <= 0 {
-            continue;
-        }
         let Some(dest) = squad.destination else {
             continue;
         };
@@ -199,22 +183,18 @@ pub fn move_squads(
             squad.destination = None;
             continue;
         }
-        let other_spotters: Vec<Vec3> = sensor_positions
-            .iter()
-            .filter(|(e, _)| *e != ent)
-            .map(|(_, p)| *p)
-            .collect();
+        let other_spotters = tactical.other_sensor_positions(ent);
         let range = squad.kind.attack_range(&research);
         // Hold position if this unit can actually engage a live enemy.
-        let in_range = live_enemies.iter().any(|epos| {
+        let in_range = tactical.enemies.iter().any(|esnap| {
             super::enemy::can_engage_enemy(
                 squad.kind,
                 pos,
-                *epos,
+                esnap.position,
                 range,
-                spotter_range,
+                tactical.spotter_range,
                 &other_spotters,
-                link_range,
+                tactical.link_range,
             )
             .is_some()
         });

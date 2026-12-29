@@ -93,6 +93,43 @@ impl UnitKind {
     }
 }
 
+/// Health — the shared capability component for any unit that can be
+/// damaged. Kept separate from `Squad`/`Enemy` so systems query by
+/// capability (e.g. `Without<Dead>` + `&Health`) instead of reading
+/// `hp` fields scattered through the unit structs. Fixed HP: no research
+/// (communications or otherwise) raises it.
+#[derive(Component)]
+pub struct Health {
+    pub hp: i32,
+    pub max_hp: i32,
+}
+
+/// Marker for a unit that has died. Inserted when its `Health` reaches
+/// zero; gameplay queries use `Without<Dead>` instead of `hp > 0` checks,
+/// and `despawn_dead` removes the entity promptly (even while paused).
+#[derive(Component)]
+pub struct Dead;
+
+/// Marker for a unit with sensors (Infantry only). Systems that need
+/// sensor-capable units query `With<Sensor>` rather than checking
+/// `UnitKind::has_sensors()` on every squad.
+#[derive(Component)]
+pub struct Sensor;
+
+/// Marker for an EW unit that projects a jamming field. Systems that
+/// need jammer positions query `With<Jammer>` rather than checking
+/// `Enemy::ew` on every enemy.
+#[derive(Component)]
+pub struct Jammer;
+
+/// Which side a unit belongs to, as a capability component rather than
+/// an implicit property of `Squad` vs `Enemy`.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Faction {
+    Friendly,
+    Hostile,
+}
+
 /// A friendly unit — an abstracted friendly element shown as a flat
 /// NATO APP-6(E) map symbol (issues #12, #13, #14, see `icons`).
 /// Player-controlled: click a unit, then click the ground to move it.
@@ -104,9 +141,6 @@ pub struct Squad {
     pub id: u32,
     pub name: &'static str,
     pub kind: UnitKind,
-    pub hp: i32,
-    /// Fixed unit HP. No research (communications or otherwise) raises it.
-    pub max_hp: i32,
     /// Ground destination ordered by the player, if any.
     pub destination: Option<Vec3>,
     /// Seconds until the unit can fire again.
@@ -268,22 +302,27 @@ pub fn spawn_squads_inner(
 ) {
     for (id, name, kind, pos) in SQUAD_STARTS {
         let hp = kind.max_hp();
-        commands.spawn((
+        let base = (
             GroundAnchored { offset: 0.2 },
             Squad {
                 id,
                 name,
                 kind,
-                hp,
-                max_hp: hp,
                 destination: None,
                 attack_timer: 0.0,
             },
+            Health { hp, max_hp: hp },
+            Faction::Friendly,
             Name::new(name),
             Transform::from_translation(shift(world, pos)).with_scale(kind.icon_scale()),
             Mesh3d(icons.plane.clone()),
             MeshMaterial3d(icons.unit_for(kind, id)),
-        ));
+        );
+        if kind.has_sensors() {
+            commands.spawn((base, Sensor));
+        } else {
+            commands.spawn(base);
+        }
     }
 }
 

@@ -9,9 +9,6 @@
 //! picture). Detection is pure: an enemy is reported iff some live squad
 //! is within `ResearchState::sensor_range` of it.
 
-use super::enemy::Enemy;
-use super::research::ResearchState;
-use super::world::Squad;
 use bevy::prelude::*;
 
 /// Whether the SIGINT view is pulled up. Toggled by `V` or the HUD button.
@@ -129,27 +126,23 @@ pub fn update_sigint_overlay(
     mut gizmos: Gizmos,
     time: Res<Time>,
     state: Res<SigintState>,
-    research: Res<ResearchState>,
-    squads: Query<(&Squad, &Transform)>,
-    enemies: Query<(&Enemy, &Transform)>,
+    tactical: Res<super::tactical::TacticalState>,
 ) {
     if !state.open {
         return;
     }
-    let sensor_range = research.sensor_range();
+    let sensor_range = tactical.sensor_range;
     if sensor_range <= 0.0 {
         return;
     }
     let pulse = (time.elapsed_secs() * 4.0).sin() * 0.5 + 0.5;
-    let squad_positions: Vec<Vec3> = squads
+    // Live sensor positions and enemies come from the snapshot,
+    // which already excludes `Dead` units.
+    let squad_positions: Vec<Vec3> = tactical.sensor_positions.iter().map(|(_, p)| *p).collect();
+    let live_enemies: Vec<(Vec3, bool)> = tactical
+        .enemies
         .iter()
-        .filter(|(s, _)| s.hp > 0 && s.kind.has_sensors())
-        .map(|(_, t)| t.translation)
-        .collect();
-    let live_enemies: Vec<(Vec3, bool)> = enemies
-        .iter()
-        .filter(|(e, _)| e.hp > 0)
-        .map(|(e, t)| (t.translation, e.ew))
+        .map(|e| (e.position, e.ew))
         .collect();
     for squad_pos in &squad_positions {
         for (enemy_pos, is_jammer) in &live_enemies {

@@ -26,7 +26,10 @@ pub struct EffectAssets {
     pub burst_squad: Handle<StandardMaterial>,
 }
 
-fn emissive_material(materials: &mut Assets<StandardMaterial>, color: Color) -> Handle<StandardMaterial> {
+fn emissive_material(
+    materials: &mut Assets<StandardMaterial>,
+    color: Color,
+) -> Handle<StandardMaterial> {
     materials.add(StandardMaterial {
         base_color: color,
         emissive: color.into(),

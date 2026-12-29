@@ -10,7 +10,6 @@ use bevy::prelude::*;
 
 use super::enemy::{Enemy, JAM_RADIUS};
 use super::player::PlayerState;
-use super::research::ResearchState;
 use super::world::{HQNode, Squad};
 
 /// Shared meshes and materials for pooled overlay quads/bars.
@@ -115,16 +114,24 @@ fn draw_link(gizmos: &mut Gizmos, a: Vec3, b: Vec3, quality: LinkQuality, pulse:
     } else {
         0.35 + 0.1 * pulse
     };
-    gizmos.sphere(Isometry3d::from_translation(mid + Vec3::Y * 0.3), node_radius, color);
+    gizmos.sphere(
+        Isometry3d::from_translation(mid + Vec3::Y * 0.3),
+        node_radius,
+        color,
+    );
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn sync_health_bar(
     commands: &mut Commands,
     assets: &OverlayAssets,
     pool: &mut OverlayPool,
     bars: &mut Query<
-        (&mut Transform, &mut Visibility, &mut MeshMaterial3d<StandardMaterial>),
+        (
+            &mut Transform,
+            &mut Visibility,
+            &mut MeshMaterial3d<StandardMaterial>,
+        ),
         (Without<Squad>, Without<Enemy>, Without<HQNode>),
     >,
     index: usize,
@@ -185,7 +192,7 @@ fn sync_health_bar(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn update_comms_overlay(
     mut commands: Commands,
     mut gizmos: Gizmos,
@@ -194,60 +201,53 @@ pub fn update_comms_overlay(
     assets: Res<OverlayAssets>,
     mut pool: ResMut<OverlayPool>,
     mut pooled: Query<
-        (&mut Transform, &mut Visibility, &mut MeshMaterial3d<StandardMaterial>),
-        (Without<Squad>, Without<Enemy>, Without<HQNode>),
+        (
+            &mut Transform,
+            &mut Visibility,
+            &mut MeshMaterial3d<StandardMaterial>,
+        ),
+        (
+            Without<Squad>,
+            Without<super::enemy::Enemy>,
+            Without<HQNode>,
+        ),
     >,
-    squads: Query<(Entity, &Squad, &Transform)>,
-    enemies: Query<(&Enemy, &Transform)>,
-    hqs: Query<(&HQNode, &Transform)>,
-    research: Res<ResearchState>,
+    tactical: Res<super::tactical::TacticalState>,
 ) {
     let pulse = (time.elapsed_secs() * 4.0).sin() * 0.5 + 0.5;
-    let link_range = research.link_range();
-    let jammer_positions: Vec<Vec3> = enemies
-        .iter()
-        .filter(|(e, _)| e.hp > 0 && e.ew)
-        .map(|(_, t)| t.translation)
-        .collect();
-    let jammed_at = |p: Vec3| {
-        jammer_positions
-            .iter()
-            .any(|jp| p.distance(*jp) <= JAM_RADIUS)
-    };
+    let link_range = tactical.link_range;
+    let jammed_at = |p: Vec3| tactical.jammed(p);
 
     let mut bar_idx = 0usize;
     let mut selected_bg_tf: Option<Transform> = None;
     let mut squad_positions: Vec<(Entity, Vec3)> = Vec::new();
-    for (ent, squad, transform) in squads.iter() {
-        if squad.hp <= 0 {
-            continue;
-        }
-        squad_positions.push((ent, transform.translation));
+    for snap in &tactical.squads {
+        squad_positions.push((snap.entity, snap.position));
         sync_health_bar(
             &mut commands,
             &assets,
             &mut pool,
             &mut pooled,
             bar_idx,
-            transform.translation,
-            squad.hp,
-            squad.max_hp,
+            snap.position,
+            snap.hp,
+            snap.max_hp,
             true,
         );
         bar_idx += 1;
 
-        if player.selected == Some(ent) {
+        if player.selected == Some(snap.entity) {
             selected_bg_tf = Some(
-                Transform::from_translation(transform.translation - Vec3::Y * 0.02)
-                    .with_scale(squad.kind.icon_scale() * 1.14),
+                Transform::from_translation(snap.position - Vec3::Y * 0.02)
+                    .with_scale(snap.kind.icon_scale() * 1.14),
             );
-            let ring_radius = squad.kind.icon_scale().x * 0.62 * (1.0 + 0.05 * pulse);
+            let ring_radius = snap.kind.icon_scale().x * 0.62 * (1.0 + 0.05 * pulse);
             gizmos.circle(
-                flat_ring_isometry(transform.translation + Vec3::Y * 0.04),
+                flat_ring_isometry(snap.position + Vec3::Y * 0.04),
                 ring_radius,
                 Color::srgb(0.22, 0.74, 0.97),
             );
-            if let Some(dest) = squad.destination {
+            if let Some(dest) = snap.destination {
                 // `dest` already carries the terrain height (see player::handle_input).
                 gizmos.circle(
                     flat_ring_isometry(dest + Vec3::Y * 0.2),
@@ -259,10 +259,7 @@ pub fn update_comms_overlay(
     }
 
     // Links: HQ <-> squads and squad <-> squad, colored by quality.
-    let mut endpoints: Vec<Vec3> = Vec::new();
-    for (_, t) in hqs.iter() {
-        endpoints.push(t.translation);
-    }
+    let mut endpoints: Vec<Vec3> = tactical.hq_positions.clone();
     let hq_count = endpoints.len();
     for (_, p) in &squad_positions {
         endpoints.push(*p);
@@ -283,26 +280,23 @@ pub fn update_comms_overlay(
         }
     }
 
-    for (enemy, transform) in enemies.iter() {
-        if enemy.hp <= 0 {
-            continue;
-        }
+    for snap in &tactical.enemies {
         sync_health_bar(
             &mut commands,
             &assets,
             &mut pool,
             &mut pooled,
             bar_idx,
-            transform.translation,
-            enemy.hp,
-            enemy.max_hp,
+            snap.position,
+            snap.hp,
+            snap.max_hp,
             false,
         );
         bar_idx += 1;
 
-        if enemy.ew {
+        if snap.ew {
             gizmos.circle(
-                flat_ring_isometry(transform.translation + Vec3::Y * 0.15),
+                flat_ring_isometry(snap.position + Vec3::Y * 0.15),
                 JAM_RADIUS * (1.0 + 0.05 * pulse),
                 Color::srgb(0.55, 0.12, 0.14),
             );

@@ -1,0 +1,259 @@
+//! Single tactical snapshot per `FixedUpdate` tick (issue #19).
+//!
+//! `compute_tactical_state` runs first in the simulation chain and
+//! gathers, once per tick, the sensor positions, jammer positions,
+//! live enemies, HQ positions, and the comms ranges derived from
+//! `ResearchState`. Movement, combat, the comms/SIGINT overlays, and
+//! the HUD all read this snapshot instead of independently recomputing
+//! those queries (and allocating `Vec`s) on every frame.
+//!
+//! Dead units are marked with the `Dead` component (see `world::Dead`)
+//! when their `Health` reaches zero. Snapshot queries use `Without<Dead>`
+//! so no system needs `hp > 0` filters; `despawn_dead` (in `Update`,
+//! ungated) removes marked entities promptly, even while paused.
+//!
+//! `RosterState` is a persistent snapshot of the friendly force, kept
+//! by `update_roster` in `Update`: it preserves entries for squads that
+//! have been despawned after death, so the HUD roster can still show
+//! `LOST` units after their entities are gone.
+
+use super::enemy::{Enemy, JAM_RADIUS};
+use super::research::ResearchState;
+use super::world::{Dead, Faction, HQNode, Health, Jammer, Sensor, Squad, UnitKind};
+use bevy::prelude::*;
+
+/// Snapshot of one live squad, taken once per tick.
+#[derive(Debug, Clone)]
+pub struct SquadSnapshot {
+    pub entity: Entity,
+    pub id: u32,
+    pub name: &'static str,
+    pub kind: UnitKind,
+    pub hp: i32,
+    pub max_hp: i32,
+    pub position: Vec3,
+    pub destination: Option<Vec3>,
+}
+
+/// Snapshot of one live enemy, taken once per tick.
+#[derive(Debug, Clone)]
+pub struct EnemySnapshot {
+    pub entity: Entity,
+    pub hp: i32,
+    pub max_hp: i32,
+    pub position: Vec3,
+    pub ew: bool,
+    pub wave: u32,
+}
+
+/// The per-tick tactical/comms snapshot. Only live (non-`Dead`) units
+/// are included, so consumers never need `hp > 0` checks.
+#[derive(Resource, Default)]
+pub struct TacticalState {
+    pub squads: Vec<SquadSnapshot>,
+    pub enemies: Vec<EnemySnapshot>,
+    /// Positions of live sensor-capable units (`With<Sensor>`).
+    pub sensor_positions: Vec<(Entity, Vec3)>,
+    /// Positions of live EW units (`With<Jammer>`).
+    pub jammer_positions: Vec<Vec3>,
+    pub hq_positions: Vec<Vec3>,
+    pub link_range: f32,
+    pub sensor_range: f32,
+    /// `max(squad_attack_range, sensor_range)` — the range a spotter
+    /// needs to see a contact.
+    pub spotter_range: f32,
+}
+
+impl TacticalState {
+    /// Whether `pos` is inside any live EW jamming field.
+    pub fn jammed(&self, pos: Vec3) -> bool {
+        self.jammer_positions
+            .iter()
+            .any(|jp| pos.distance(*jp) <= JAM_RADIUS)
+    }
+
+    /// Sensor positions excluding `excluded` (the firing unit itself),
+    /// for shared-spotter checks. Derived from the snapshot, not a
+    /// fresh world query.
+    pub fn other_sensor_positions(&self, excluded: Entity) -> Vec<Vec3> {
+        self.sensor_positions
+            .iter()
+            .filter(|(e, _)| *e != excluded)
+            .map(|(_, p)| *p)
+            .collect()
+    }
+
+    /// Whether `pos` is within link range of any sensor-capable unit.
+    pub fn linked(&self, pos: Vec3) -> bool {
+        self.sensor_positions
+            .iter()
+            .any(|(_, sp)| pos.distance(*sp) <= self.link_range)
+    }
+
+    /// Number of live EW (jammer) enemies.
+    pub fn ew_count(&self) -> usize {
+        self.enemies.iter().filter(|e| e.ew).count()
+    }
+}
+
+/// One roster entry: a squad, live or `LOST`. `dead` is true once the
+/// squad's `Health` reached zero (whether or not its entity has been
+/// despawned yet).
+#[derive(Debug, Clone)]
+pub struct RosterEntry {
+    pub entity: Entity,
+    pub id: u32,
+    pub name: &'static str,
+    pub kind: UnitKind,
+    pub hp: i32,
+    pub max_hp: i32,
+    pub destination: Option<Vec3>,
+    pub position: Vec3,
+    pub dead: bool,
+}
+
+/// Persistent friendly-force roster snapshot, updated once per `Update`
+/// frame by `update_roster`. Dead entries are retained by `id` after
+/// their entities are despawned, so the HUD roster stays complete.
+#[derive(Resource, Default)]
+pub struct RosterState {
+    pub entries: Vec<RosterEntry>,
+}
+
+/// Rebuild the tactical snapshot once per `FixedUpdate` tick. Runs
+/// first in the simulation chain so `manage_waves`, `move_squads`,
+/// `enemy_ai`, and `resolve_combat` all read the same snapshot.
+/// `Without<Dead>` excludes dead units; capability markers
+/// (`Sensor`, `Jammer`) select sensor/jammer units by capability.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub fn compute_tactical_state(
+    mut state: ResMut<TacticalState>,
+    research: Res<ResearchState>,
+    squads: Query<(Entity, &Squad, &Health, &Transform), Without<Dead>>,
+    sensors: Query<(Entity, &Transform), (With<Sensor>, Without<Dead>)>,
+    enemies: Query<(Entity, &Enemy, &Health, &Transform), Without<Dead>>,
+    jammers: Query<&Transform, (With<Jammer>, Without<Dead>)>,
+    hqs: Query<(&HQNode, &Transform)>,
+) {
+    *state = TacticalState {
+        squads: squads
+            .iter()
+            .map(|(ent, s, h, t)| SquadSnapshot {
+                entity: ent,
+                id: s.id,
+                name: s.name,
+                kind: s.kind,
+                hp: h.hp,
+                max_hp: h.max_hp,
+                position: t.translation,
+                destination: s.destination,
+            })
+            .collect(),
+        enemies: enemies
+            .iter()
+            .map(|(ent, e, h, t)| EnemySnapshot {
+                entity: ent,
+                hp: h.hp,
+                max_hp: h.max_hp,
+                position: t.translation,
+                ew: e.ew,
+                wave: e.wave,
+            })
+            .collect(),
+        sensor_positions: sensors
+            .iter()
+            .map(|(ent, t)| (ent, t.translation))
+            .collect(),
+        jammer_positions: jammers.iter().map(|t| t.translation).collect(),
+        hq_positions: hqs.iter().map(|(_, t)| t.translation).collect(),
+        link_range: research.link_range(),
+        sensor_range: research.sensor_range(),
+        spotter_range: research.squad_attack_range().max(research.sensor_range()),
+    };
+}
+
+/// Refresh the roster snapshot from live squads, marking dead ones via
+/// `Dead`/`Health`, and preserving previously recorded dead entries whose
+/// entities have since been despawned. Runs in `Update` (ungated), before
+/// `despawn_dead`, so a squad that dies this frame is captured before
+/// removal.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub fn update_roster(
+    mut roster: ResMut<RosterState>,
+    squads: Query<(Entity, &Squad, &Health, &Transform, Option<&Dead>), With<Faction>>,
+) {
+    let mut entries: Vec<RosterEntry> = Vec::new();
+    for (ent, s, h, t, dead) in squads.iter() {
+        entries.push(RosterEntry {
+            entity: ent,
+            id: s.id,
+            name: s.name,
+            kind: s.kind,
+            hp: h.hp,
+            max_hp: h.max_hp,
+            destination: s.destination,
+            position: t.translation,
+            dead: dead.is_some() || h.hp <= 0,
+        });
+    }
+    // Preserve dead entries whose entities have been despawned.
+    for prev in roster.entries.iter() {
+        if prev.dead && !entries.iter().any(|e| e.id == prev.id) {
+            entries.push(prev.clone());
+        }
+    }
+    entries.sort_by_key(|e| e.id);
+    roster.entries = entries;
+}
+
+/// Despawn every `Dead`-marked entity. Ungated `Update` system, so dead
+/// units are removed promptly even while the mission is paused.
+/// The roster snapshot (updated before this) keeps dead squads visible.
+pub fn despawn_dead(mut commands: Commands, dead: Query<Entity, With<Dead>>) {
+    for ent in dead.iter() {
+        commands.entity(ent).despawn();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn jammed_uses_jammer_positions() {
+        let mut state = TacticalState::default();
+        state.jammer_positions = vec![Vec3::new(10.0, 0.0, 0.0)];
+        assert!(state.jammed(Vec3::new(15.0, 0.0, 0.0))); // 5 <= JAM_RADIUS
+        assert!(!state.jammed(Vec3::new(30.0, 0.0, 0.0))); // 20 > JAM_RADIUS
+    }
+
+    #[test]
+    fn other_sensor_positions_excludes_firing_unit() {
+        let mut state = TacticalState::default();
+        state.sensor_positions = vec![
+            (
+                Entity::from_raw_u32(1).expect("test entity"),
+                Vec3::new(0.0, 0.0, 0.0),
+            ),
+            (
+                Entity::from_raw_u32(2).expect("test entity"),
+                Vec3::new(5.0, 0.0, 0.0),
+            ),
+        ];
+        let others = state.other_sensor_positions(Entity::from_raw_u32(1).expect("test entity"));
+        assert_eq!(others.len(), 1);
+        assert_eq!(others[0], Vec3::new(5.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn linked_uses_link_range() {
+        let mut state = TacticalState::default();
+        state.link_range = 18.0;
+        state.sensor_positions = vec![(
+            Entity::from_raw_u32(1).expect("test entity"),
+            Vec3::new(0.0, 0.0, 0.0),
+        )];
+        assert!(state.linked(Vec3::new(10.0, 0.0, 0.0)));
+        assert!(!state.linked(Vec3::new(30.0, 0.0, 0.0)));
+    }
+}
