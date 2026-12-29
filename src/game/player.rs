@@ -5,7 +5,7 @@
 use super::TICK_HZ;
 use super::research::ResearchState;
 use super::terrain::TerrainData;
-use super::world::{MAP_EXTENT, Squad};
+use super::world::{Squad, clamp_walkable};
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 
@@ -99,9 +99,8 @@ pub fn handle_input(
     let Some(point) = ground_point(camera, global, cursor, &terrain) else {
         return;
     };
-    let cx = point.x.clamp(-MAP_EXTENT + 2.0, MAP_EXTENT - 2.0);
-    let cz = point.z.clamp(-MAP_EXTENT + 2.0, MAP_EXTENT - 2.0);
-    let point = Vec3::new(cx, terrain.surface_y(cx, cz), cz);
+    let point = clamp_walkable(point, terrain.half_extent);
+    let point = Vec3::new(point.x, terrain.surface_y(point.x, point.z), point.z);
 
     // Squad click wins over a move order (compare in XZ so elevated icons click cleanly).
     let click_xz = Vec2::new(point.x, point.z);
@@ -133,6 +132,7 @@ pub fn handle_input(
 pub fn move_squads(
     research: Res<ResearchState>,
     tactical: Res<super::tactical::TacticalState>,
+    terrain: Res<TerrainData>,
     mut squads: Query<(Entity, &mut Squad, &mut Transform), Without<super::world::Dead>>,
 ) {
     let dt = 1.0 / TICK_HZ as f32;
@@ -169,7 +169,7 @@ pub fn move_squads(
         }
         let speed = squad.kind.move_speed(&research);
         let new_pos = step_toward_xz(pos, dest, speed * dt);
-        transform.translation = new_pos;
+        transform.translation = clamp_walkable(new_pos, terrain.half_extent);
     }
 }
 
@@ -186,5 +186,22 @@ mod tests {
             step_toward(Vec3::ZERO, Vec3::new(1.0, 0.0, 0.0), 5.0),
             Vec3::new(1.0, 0.0, 0.0)
         );
+    }
+
+    #[test]
+    fn move_orders_cover_the_full_terrain_not_the_tactical_core() {
+        use super::super::world::{MAP_EXTENT, walkable_limit};
+        // The diorama is larger than the old 40 m tactical square. A click
+        // near the edge must stay there instead of snapping back to the core.
+        let half = 96.0;
+        let limit = walkable_limit(half);
+        assert!(limit > MAP_EXTENT);
+        let edge = clamp_walkable(Vec3::new(90.0, 3.0, -80.0), half);
+        assert_eq!(edge.x, 90.0);
+        assert_eq!(edge.z, -80.0);
+        assert_eq!(edge.y, 3.0);
+        let past = clamp_walkable(Vec3::new(200.0, 1.0, -200.0), half);
+        assert_eq!(past.x, limit);
+        assert_eq!(past.z, -limit);
     }
 }
