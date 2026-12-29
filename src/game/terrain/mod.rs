@@ -128,6 +128,17 @@ pub struct TerrainData {
     pub rocks: Vec<RockInstance>,
 }
 
+/// Handle and cached sensor coverage for the dynamic fog-of-war mesh.
+#[derive(Resource)]
+pub struct FogOfWar {
+    mesh: Handle<Mesh>,
+    last_sensors: Vec<(Vec3, f32)>,
+}
+
+/// Marker for the terrain overlay that darkens areas outside sensor coverage.
+#[derive(Component)]
+pub struct FogOverlay;
+
 impl TerrainData {
     /// Generate terrain deterministically for the given configuration.
     pub fn generate(config: &TerrainConfig) -> Self {
@@ -337,6 +348,27 @@ pub fn setup_terrain(
         ..default()
     });
 
+    let fog_mat = materials.add(StandardMaterial {
+        base_color: Color::srgba(0.018, 0.027, 0.044, 0.62),
+        alpha_mode: AlphaMode::Blend,
+        unlit: true,
+        ..default()
+    });
+
+    let fog_mesh = meshes.add(mesh::build_fog_mesh(&data, &[]));
+    commands.spawn((
+        Name::new("Fog of War"),
+        FogOverlay,
+        Visibility::Hidden,
+        Mesh3d(fog_mesh.clone()),
+        MeshMaterial3d(fog_mat),
+        Transform::IDENTITY,
+    ));
+    commands.insert_resource(FogOfWar {
+        mesh: fog_mesh,
+        last_sensors: Vec::new(),
+    });
+
     commands.spawn((
         Name::new("TerrainSurface"),
         Mesh3d(meshes.add(mesh::build_terrain_mesh(&data))),
@@ -382,6 +414,48 @@ pub fn setup_terrain(
     }
 
     commands.insert_resource(data);
+}
+
+/// Refresh the fog mesh when a sensor moves or its upgraded range changes.
+/// The mask stays hidden on the main menu, then darkens every uncovered area
+/// while the map is open.
+pub fn sync_fog_of_war(
+    screen: Res<State<super::GameScreen>>,
+    terrain: Res<TerrainData>,
+    research: Res<super::research::ResearchState>,
+    friendly_units: Query<&Transform, (With<super::world::Squad>, Without<super::world::Dead>)>,
+    mut fog: ResMut<FogOfWar>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut overlays: Query<&mut Visibility, With<FogOverlay>>,
+) {
+    let visible = *screen.get() != super::GameScreen::MainMenu;
+    for mut visibility in &mut overlays {
+        *visibility = if visible {
+            Visibility::Visible
+        } else {
+            Visibility::Hidden
+        };
+    }
+
+    let radius = super::tactical::optical_sensor_range(&research);
+    let mut coverage: Vec<(Vec3, f32)> = friendly_units
+        .iter()
+        .map(|transform| {
+            (
+                Vec3::new(transform.translation.x, 0.0, transform.translation.z),
+                radius,
+            )
+        })
+        .collect();
+    coverage.sort_by(|(a, _), (b, _)| a.x.total_cmp(&b.x).then(a.z.total_cmp(&b.z)));
+    if coverage == fog.last_sensors {
+        return;
+    }
+
+    if let Some(mut mesh) = meshes.get_mut(&fog.mesh) {
+        *mesh = mesh::build_fog_mesh(&terrain, &coverage);
+        fog.last_sensors = coverage;
+    }
 }
 
 /// Lift moving (or newly spawned) `GroundAnchored` entities onto the

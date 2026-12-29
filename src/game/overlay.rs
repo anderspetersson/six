@@ -329,6 +329,14 @@ pub fn update_comms_overlay(
                 Color::srgb(0.22, 0.74, 0.97),
                 0.22,
             );
+            terrain_ring(
+                &mut gizmos,
+                &terrain,
+                snap.position,
+                tactical.optical_range,
+                Color::srgba(0.18, 0.78, 0.96, 0.82),
+                0.30,
+            );
             if let Some(dest) = snap.destination {
                 terrain_ring(
                     &mut gizmos,
@@ -375,6 +383,9 @@ pub fn update_comms_overlay(
     }
 
     for snap in &tactical.enemies {
+        if !tactical.is_sensed(snap.position) {
+            continue;
+        }
         sync_health_bar(
             &mut commands,
             &assets,

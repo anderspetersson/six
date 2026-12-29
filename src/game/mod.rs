@@ -158,7 +158,11 @@ impl Plugin for GamePlugin {
             )
             .add_systems(
                 Update,
-                (terrain::anchor_to_terrain, world::align_map_icons)
+                (
+                    terrain::anchor_to_terrain,
+                    world::align_map_icons,
+                    terrain::sync_fog_of_war,
+                )
                     .chain()
                     .in_set(GameSet::Terrain),
             )
@@ -228,18 +232,26 @@ pub struct MapSelection(pub Option<MapId>);
 /// available as the menu background.
 fn sync_unit_visibility(
     screen: Res<State<GameScreen>>,
+    research: Res<research::ResearchState>,
+    friendly_units: Query<&Transform, (With<world::Squad>, Without<world::Dead>)>,
     mut units: Query<
-        &mut Visibility,
+        (Has<enemy::Enemy>, &Transform, &mut Visibility),
         Or<(With<world::Squad>, With<enemy::Enemy>, With<world::HQNode>)>,
     >,
 ) {
-    let visibility = if *screen.get() == GameScreen::MainMenu {
-        Visibility::Hidden
-    } else {
-        Visibility::Inherited
-    };
-    for mut unit_visibility in &mut units {
-        *unit_visibility = visibility;
+    let sensor_range = tactical::optical_sensor_range(&research);
+    let sensor_positions: Vec<(Vec3, f32)> = friendly_units
+        .iter()
+        .map(|transform| (transform.translation, sensor_range))
+        .collect();
+    for (is_enemy, transform, mut visibility) in &mut units {
+        *visibility = if *screen.get() == GameScreen::MainMenu
+            || (is_enemy && !tactical::position_is_sensed(transform.translation, &sensor_positions))
+        {
+            Visibility::Hidden
+        } else {
+            Visibility::Inherited
+        };
     }
 }
 

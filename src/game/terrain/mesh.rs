@@ -277,6 +277,64 @@ pub fn build_terrain_mesh(data: &TerrainData) -> Mesh {
     b.build()
 }
 
+/// Build the dark overlay for terrain that is outside every friendly
+/// sensor's current coverage. The grid uses the terrain's triangle layout
+/// so the overlay follows slopes, water, and bridges without z-fighting.
+pub fn build_fog_mesh(data: &TerrainData, sensors: &[(Vec3, f32)]) -> Mesh {
+    let res = data.resolution;
+    let step = (data.half_extent * 2.0) / res as f32;
+    let lift = 0.10;
+    let fade_width = step * 1.5;
+    let mut b = MeshBuilder::default();
+
+    let fog_alpha = |position: Vec3| {
+        sensors.iter().fold(1.0f32, |fog, (sensor, radius)| {
+            let dx = position.x - sensor.x;
+            let dz = position.z - sensor.z;
+            let t = ((dx * dx + dz * dz).sqrt() - radius) / fade_width;
+            let t = t.clamp(0.0, 1.0);
+            fog.min(t * t * (3.0 - 2.0 * t))
+        })
+    };
+
+    for iz in 0..res {
+        let z0 = -data.half_extent + iz as f32 * step;
+        let z1 = z0 + step;
+        for ix in 0..res {
+            let x0 = -data.half_extent + ix as f32 * step;
+            let x1 = x0 + step;
+
+            let p00 = Vec3::new(x0, data.surface_y(x0, z0) + lift, z0);
+            let p10 = Vec3::new(x1, data.surface_y(x1, z0) + lift, z0);
+            let p01 = Vec3::new(x0, data.surface_y(x0, z1) + lift, z1);
+            let p11 = Vec3::new(x1, data.surface_y(x1, z1) + lift, z1);
+
+            let flip = (ix + iz) % 2 == 1;
+            let tris = if flip {
+                [(p00, p01, p11), (p00, p11, p10)]
+            } else {
+                [(p00, p01, p10), (p10, p01, p11)]
+            };
+            for (a, c, d) in tris {
+                let alpha_a = fog_alpha(a);
+                let alpha_c = fog_alpha(c);
+                let alpha_d = fog_alpha(d);
+                if alpha_a.max(alpha_c).max(alpha_d) > 0.0 {
+                    b.push_tri_grad(
+                        a,
+                        c,
+                        d,
+                        [1.0, 1.0, 1.0, alpha_a],
+                        [1.0, 1.0, 1.0, alpha_c],
+                        [1.0, 1.0, 1.0, alpha_d],
+                    );
+                }
+            }
+        }
+    }
+    b.build()
+}
+
 /// Build geological cross-section side walls & bottom cap around the diorama slab.
 pub fn build_diorama_skirt_mesh(data: &TerrainData) -> Mesh {
     let res = data.resolution;
