@@ -24,9 +24,9 @@ pub struct GamePlugin;
 /// Ordered phases within `Update` so input, mission lifecycle, terrain
 /// anchoring, and overlays run deterministically each frame. The simulation
 /// itself (wave spawning, movement, combat, effects, and the tick counter)
-/// runs in `FixedUpdate` at `TICK_HZ` and is gated by `State<MissionStatus>`
-/// and `Time<Virtual>`; rendering helpers stay in `Update` so they keep
-/// running while the mission is paused or finished.
+/// runs in `FixedUpdate` at `TICK_HZ` and is gated by mission and screen
+/// state; rendering helpers stay in `Update` so they keep running while
+/// the mission is paused or finished.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub enum GameSet {
     Input,
@@ -49,7 +49,9 @@ impl Plugin for GamePlugin {
             .init_resource::<overlay::OverlayPool>()
             .init_resource::<tactical::TacticalState>()
             .init_resource::<tactical::RosterState>()
+            .init_resource::<MapSelection>()
             .init_state::<MissionStatus>()
+            .init_state::<GameScreen>()
             .add_message::<RestartMission>()
             .add_message::<TogglePause>()
             .add_message::<SetSpeed>()
@@ -59,7 +61,7 @@ impl Plugin for GamePlugin {
             .add_message::<BuyService>()
             .add_message::<SelectSquad>()
             // Fixed-step simulation tick: one step per `TICK_HZ` of virtual
-            // time. Pause and speed are handled by `Time<Virtual>`.
+            // time. The screen state gates this chain outside gameplay.
             .insert_resource(Time::<Fixed>::from_hz(TICK_HZ))
             .add_systems(
                 FixedUpdate,
@@ -75,7 +77,8 @@ impl Plugin for GamePlugin {
                     advance_sim_clock,
                 )
                     .chain()
-                    .run_if(in_state(MissionStatus::InProgress)),
+                    .run_if(in_state(MissionStatus::InProgress))
+                    .run_if(in_state(GameScreen::Playing)),
             )
             .add_systems(
                 Startup,
@@ -107,18 +110,30 @@ impl Plugin for GamePlugin {
             )
             .add_systems(
                 Update,
+                (toggle_pause, handle_pause, handle_speed)
+                    .chain()
+                    .in_set(GameSet::Input),
+            )
+            .add_systems(
+                Update,
                 (
-                    toggle_pause,
-                    handle_pause,
-                    handle_speed,
                     sigint::toggle_sigint_view,
                     handle_sigint_toggle,
-                    research::toggle_research_modal,
                     handle_research_toggle,
                     handle_buy_comms,
                     handle_buy_service,
                     handle_select,
                     camera::camera_control,
+                )
+                    .chain()
+                    .in_set(GameSet::Input)
+                    .run_if(in_state(GameScreen::Playing)),
+            )
+            .add_systems(
+                Update,
+                (
+                    research::toggle_research_modal.run_if(in_state(GameScreen::Playing)),
+                    handle_escape_menu,
                 )
                     .chain()
                     .in_set(GameSet::Input),
@@ -133,6 +148,7 @@ impl Plugin for GamePlugin {
                 Update,
                 (
                     restart_mission,
+                    sync_unit_visibility,
                     tactical::update_roster,
                     tactical::despawn_dead,
                     check_mission_status.run_if(in_state(MissionStatus::InProgress)),
@@ -154,7 +170,9 @@ impl Plugin for GamePlugin {
             )
             .add_systems(
                 PostUpdate,
-                player::handle_input.after(bevy::transform::TransformSystems::Propagate),
+                player::handle_input
+                    .after(bevy::transform::TransformSystems::Propagate)
+                    .run_if(in_state(GameScreen::Playing)),
             )
             // HUD split into three sub-systems (each within Bevy's
             // 16-parameter cap): top bar, side panel, and floating panels.
@@ -165,8 +183,7 @@ impl Plugin for GamePlugin {
     }
 }
 
-/// Simulation tick counter, advanced once per `FixedUpdate` step.
-/// Pause and speed are handled by `Time<Virtual>`, not here.
+/// Simulation tick counter, advanced once per active `FixedUpdate` step.
 #[derive(Resource, Default)]
 pub struct SimClock {
     pub tick: u64,
@@ -184,6 +201,46 @@ pub enum MissionStatus {
     InProgress,
     Success,
     Failed,
+}
+
+/// Top-level menu state. The battlefield is prepared at startup, while
+/// gameplay systems remain gated until the player starts the mission.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, States)]
+pub enum GameScreen {
+    #[default]
+    MainMenu,
+    Playing,
+    Paused,
+}
+
+/// Available map choices. Finland is the only implemented map so far.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MapId {
+    #[default]
+    Finland,
+}
+
+/// Map selected from the main menu. The player chooses before starting.
+#[derive(Resource, Default)]
+pub struct MapSelection(pub Option<MapId>);
+
+/// Keep spawned unit symbols out of the startup menu while leaving the map
+/// available as the menu background.
+fn sync_unit_visibility(
+    screen: Res<State<GameScreen>>,
+    mut units: Query<
+        &mut Visibility,
+        Or<(With<world::Squad>, With<enemy::Enemy>, With<world::HQNode>)>,
+    >,
+) {
+    let visibility = if *screen.get() == GameScreen::MainMenu {
+        Visibility::Hidden
+    } else {
+        Visibility::Inherited
+    };
+    for mut unit_visibility in &mut units {
+        *unit_visibility = visibility;
+    }
 }
 
 /// Mission counters for M1: win/lose conditions and objectives. The
@@ -217,7 +274,7 @@ impl EventLog {
 #[derive(Debug, Clone, Copy, Message)]
 pub struct RestartMission;
 
-/// HUD request to toggle the simulation pause (`Time<Virtual>`).
+/// HUD request to open or close the in-game pause menu.
 #[derive(Debug, Clone, Copy, Message)]
 pub struct TogglePause;
 
@@ -245,18 +302,30 @@ pub struct BuyService;
 #[derive(Debug, Clone, Copy, Message)]
 pub struct SelectSquad(pub Entity);
 
-/// Apply a `TogglePause` message: pause/resume `Time<Virtual>`.
-fn handle_pause(mut time: ResMut<Time<Virtual>>, mut messages: MessageReader<TogglePause>) {
+/// Apply a `TogglePause` message by opening or closing the pause menu.
+fn handle_pause(
+    screen: Res<State<GameScreen>>,
+    mut next_screen: ResMut<NextState<GameScreen>>,
+    mut messages: MessageReader<TogglePause>,
+) {
     for _ in messages.read() {
-        time.toggle();
+        match screen.get() {
+            GameScreen::Playing => next_screen.set(GameScreen::Paused),
+            GameScreen::Paused => next_screen.set(GameScreen::Playing),
+            GameScreen::MainMenu => {}
+        }
     }
 }
 
-/// Apply a `SetSpeed` message: set `Time<Virtual>` speed and unpause.
-fn handle_speed(mut time: ResMut<Time<Virtual>>, mut messages: MessageReader<SetSpeed>) {
+/// Apply a `SetSpeed` message and resume gameplay.
+fn handle_speed(
+    mut time: ResMut<Time<Virtual>>,
+    mut next_screen: ResMut<NextState<GameScreen>>,
+    mut messages: MessageReader<SetSpeed>,
+) {
     for speed in messages.read() {
         time.set_relative_speed(speed.0);
-        time.unpause();
+        next_screen.set(GameScreen::Playing);
     }
 }
 
@@ -315,13 +384,36 @@ fn handle_select(
     }
 }
 
-/// Pause / resume the simulation by toggling `Time<Virtual>` (Space key).
-/// The `FixedUpdate` chain is gated on `in_state(MissionStatus::InProgress)`
-/// and runs at `TICK_HZ`, so pausing `Time<Virtual>` freezes the simulation
-/// without freezing rendering or the HUD.
-fn toggle_pause(mut time: ResMut<Time<Virtual>>, keyboard: Res<ButtonInput<KeyCode>>) {
+/// Space opens or closes the in-game pause menu.
+fn toggle_pause(
+    screen: Res<State<GameScreen>>,
+    mut next_screen: ResMut<NextState<GameScreen>>,
+    keyboard: Res<ButtonInput<KeyCode>>,
+) {
     if keyboard.just_pressed(KeyCode::Space) {
-        time.toggle();
+        match screen.get() {
+            GameScreen::Playing => next_screen.set(GameScreen::Paused),
+            GameScreen::Paused => next_screen.set(GameScreen::Playing),
+            GameScreen::MainMenu => {}
+        }
+    }
+}
+
+/// Escape closes an open research modal first; otherwise it toggles the
+/// pause menu while a mission is active.
+fn handle_escape_menu(
+    keyboard: Res<ButtonInput<KeyCode>>,
+    research: Res<research::ResearchState>,
+    screen: Res<State<GameScreen>>,
+    mut next_screen: ResMut<NextState<GameScreen>>,
+) {
+    if !keyboard.just_pressed(KeyCode::Escape) || research.modal_open {
+        return;
+    }
+    match screen.get() {
+        GameScreen::Playing => next_screen.set(GameScreen::Paused),
+        GameScreen::Paused => next_screen.set(GameScreen::Playing),
+        GameScreen::MainMenu => {}
     }
 }
 
@@ -428,8 +520,7 @@ fn check_mission_status(
     }
 }
 
-/// Advance the tick counter once per `FixedUpdate` step. `Time<Virtual>`
-/// handles pause and speed; this only counts fixed steps.
+/// Advance the tick counter once per active `FixedUpdate` step.
 fn advance_sim_clock(mut clock: ResMut<SimClock>) {
     clock.tick += 1;
 }

@@ -181,8 +181,8 @@ impl ResearchState {
 /// Toggle the research-tree modal: `T` opens/closes it, `Esc` closes it.
 /// The HUD's Research button toggles it too; while it is open, ground
 /// clicks are ignored so the modal behaves like a modal.
-/// When `Esc` closes the modal, `clear_just_pressed` consumes it so
-/// `player::handle_input` in `PostUpdate` does not also deselect the squad.
+/// When `Esc` closes the modal, `clear_just_pressed` consumes it so the
+/// pause-menu handler does not also open the pause screen.
 pub fn toggle_research_modal(
     mut keyboard: ResMut<ButtonInput<KeyCode>>,
     mut research: ResMut<ResearchState>,

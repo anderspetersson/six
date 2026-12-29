@@ -24,15 +24,16 @@ use super::tactical::{RosterState, TacticalState};
 use super::theme::{self, *};
 use super::world::UnitKind;
 use super::{
-    BuyCommsUpgrade, BuyService, EventLog, MissionState, MissionStatus, RestartMission,
-    SelectSquad, SetSpeed, TogglePause, ToggleResearchModal, ToggleSigint,
+    BuyCommsUpgrade, BuyService, EventLog, GameScreen, MapId, MapSelection, MissionState,
+    MissionStatus, RestartMission, SelectSquad, SetSpeed, TogglePause, ToggleResearchModal,
+    ToggleSigint,
 };
 
 #[allow(clippy::too_many_arguments)]
 pub fn hud_top_bar(
     mut contexts: EguiContexts,
+    screen: Res<State<GameScreen>>,
     time: Res<Time<Virtual>>,
-    mut restart_writer: MessageWriter<RestartMission>,
     mut pause_writer: MessageWriter<TogglePause>,
     mut speed_writer: MessageWriter<SetSpeed>,
     mut sigint_writer: MessageWriter<ToggleSigint>,
@@ -41,6 +42,9 @@ pub fn hud_top_bar(
     wave: Res<WaveState>,
     research: Res<ResearchState>,
 ) {
+    if *screen.get() == GameScreen::MainMenu {
+        return;
+    }
     // The HUD only reads state and writes messages (issue #19): every
     // action — pause, speed, SIGINT/research toggles, purchases, and
     // squad selection — goes through a `MessageWriter`, never a
@@ -58,12 +62,11 @@ pub fn hud_top_bar(
     );
     draw_top_bar(
         &mut ui,
-        ctx,
+        screen.get(),
         &time,
         &wave,
         &sigint,
         &research,
-        &mut restart_writer,
         &mut pause_writer,
         &mut speed_writer,
         &mut sigint_writer,
@@ -74,6 +77,7 @@ pub fn hud_top_bar(
 #[allow(clippy::too_many_arguments)]
 pub fn hud_side_panel(
     mut contexts: EguiContexts,
+    screen: Res<State<GameScreen>>,
     log: Res<EventLog>,
     mut select_writer: MessageWriter<SelectSquad>,
     player: Res<PlayerState>,
@@ -81,6 +85,9 @@ pub fn hud_side_panel(
     tactical: Res<TacticalState>,
     roster: Res<RosterState>,
 ) {
+    if *screen.get() == GameScreen::MainMenu {
+        return;
+    }
     let Ok(ctx) = contexts.ctx_mut() else {
         return;
     };
@@ -106,6 +113,9 @@ pub fn hud_side_panel(
 #[allow(clippy::too_many_arguments)]
 pub fn hud_panels(
     mut contexts: EguiContexts,
+    screen: Res<State<GameScreen>>,
+    mut next_screen: ResMut<NextState<GameScreen>>,
+    mut map_selection: ResMut<MapSelection>,
     mission: Res<MissionState>,
     mut restart_writer: MessageWriter<RestartMission>,
     mut sigint_writer: MessageWriter<ToggleSigint>,
@@ -116,6 +126,7 @@ pub fn hud_panels(
     research: Res<ResearchState>,
     tactical: Res<TacticalState>,
     status: Res<State<MissionStatus>>,
+    mut exit_writer: MessageWriter<AppExit>,
 ) {
     let Ok(ctx) = contexts.ctx_mut() else {
         return;
@@ -127,6 +138,19 @@ pub fn hud_panels(
         "main".into(),
         UiBuilder::new().max_rect(viewport),
     );
+
+    if *screen.get() == GameScreen::MainMenu {
+        draw_game_menu(
+            ctx,
+            &ui,
+            GameScreen::MainMenu,
+            &mut map_selection,
+            &mut next_screen,
+            &mut restart_writer,
+            &mut exit_writer,
+        );
+        return;
+    }
 
     // Floating SIGINT panel (issue #1): bottom-left tactical RF analyzer.
     // Drawn before modals so any open modal backdrop dims it cleanly.
@@ -178,17 +202,28 @@ pub fn hud_panels(
     if *status.get() != MissionStatus::InProgress {
         draw_outcome_modal(ctx, &ui, &mission, &research, &status, &mut restart_writer);
     }
+
+    if *screen.get() != GameScreen::Playing {
+        draw_game_menu(
+            ctx,
+            &ui,
+            *screen.get(),
+            &mut map_selection,
+            &mut next_screen,
+            &mut restart_writer,
+            &mut exit_writer,
+        );
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
 fn draw_top_bar(
     ui: &mut egui::Ui,
-    ctx: &egui::Context,
+    screen: &GameScreen,
     time: &Time<Virtual>,
     wave: &WaveState,
     sigint: &SigintState,
     research: &ResearchState,
-    restart_writer: &mut MessageWriter<RestartMission>,
     pause_writer: &mut MessageWriter<TogglePause>,
     speed_writer: &mut MessageWriter<SetSpeed>,
     sigint_writer: &mut MessageWriter<ToggleSigint>,
@@ -204,7 +239,7 @@ fn draw_top_bar(
         .frame(theme::top_bar_frame())
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                let running = !time.is_paused();
+                let running = *screen == GameScreen::Playing;
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                     let pause_icon = if running { "Ⅱ" } else { "▶" };
                     let pause_button = ui
@@ -301,51 +336,6 @@ fn draw_top_bar(
                 ACCENT_AMBER,
             );
         });
-
-    if time.is_paused() {
-        egui::Window::new("PAUSED")
-            .id(egui::Id::new("pause_menu"))
-            .title_bar(false)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-            .frame(theme::modal_frame(ACCENT_CYAN))
-            .show(ctx, |ui| {
-                ui.set_min_width(220.0);
-                ui.vertical_centered(|ui| {
-                    ui.label(
-                        RichText::new("PAUSED")
-                            .size(17.0)
-                            .strong()
-                            .color(TEXT_PRIMARY),
-                    );
-                    ui.add_space(10.0);
-                    if theme::action_button(
-                        ui,
-                        "RESUME",
-                        ACCENT_CYAN,
-                        false,
-                        Vec2::new(180.0, 30.0),
-                    )
-                    .clicked()
-                    {
-                        pause_writer.write(TogglePause);
-                    }
-                    if theme::action_button(
-                        ui,
-                        "RESTART MISSION",
-                        TEXT_SECONDARY,
-                        false,
-                        Vec2::new(180.0, 30.0),
-                    )
-                    .clicked()
-                    {
-                        restart_writer.write(RestartMission);
-                        pause_writer.write(TogglePause);
-                    }
-                });
-            });
-    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -517,6 +507,200 @@ fn unit_color(kind: UnitKind) -> Color32 {
     }
 }
 
+fn draw_game_menu(
+    ctx: &egui::Context,
+    ui: &egui::Ui,
+    screen: GameScreen,
+    map_selection: &mut MapSelection,
+    next_screen: &mut NextState<GameScreen>,
+    restart_writer: &mut MessageWriter<RestartMission>,
+    exit_writer: &mut MessageWriter<AppExit>,
+) {
+    theme::modal_backdrop(ctx, "game_menu_backdrop", egui::Order::Middle);
+    egui::Area::new(egui::Id::new("game_menu"))
+        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+        .constrain_to(ctx.viewport_rect())
+        .order(egui::Order::Foreground)
+        .show(ui, |ui| {
+            theme::modal_frame(ACCENT_CYAN).show(ui, |ui| {
+                ui.set_width(500.0);
+                ui.vertical_centered(|ui| {
+                    ui.label(
+                        RichText::new(if screen == GameScreen::MainMenu {
+                            "SIX"
+                        } else {
+                            "PAUSED"
+                        })
+                        .size(27.0)
+                        .strong()
+                        .color(TEXT_PRIMARY)
+                        .family(FontFamily::Monospace),
+                    );
+                });
+
+                let selected = map_selection.0 == Some(MapId::Finland);
+                if screen == GameScreen::MainMenu {
+                    ui.add_space(16.0);
+                    theme::section_header(ui, "SELECT MAP", ACCENT_GREEN, Some("1 AVAILABLE"));
+                    let map_card = theme::card_frame(
+                        if selected { BG_CARD_SELECTED } else { BG_CARD },
+                        if selected {
+                            with_alpha(ACCENT_CYAN, 160)
+                        } else {
+                            BORDER_SUBTLE
+                        },
+                    )
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("◈").size(17.0).color(ACCENT_CYAN));
+                            ui.vertical(|ui| {
+                                ui.label(RichText::new("FINLAND").size(12.0).strong());
+                                ui.label(
+                                    RichText::new("Northern European operational area")
+                                        .size(10.0)
+                                        .color(TEXT_SECONDARY),
+                                );
+                            });
+                            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                theme::status_pill(
+                                    ui,
+                                    if selected {
+                                        "SELECTED"
+                                    } else {
+                                        "CLICK TO SELECT"
+                                    },
+                                    if selected {
+                                        ACCENT_GREEN
+                                    } else {
+                                        TEXT_SECONDARY
+                                    },
+                                    with_alpha(
+                                        if selected { ACCENT_GREEN } else { TEXT_MUTED },
+                                        28,
+                                    ),
+                                    with_alpha(
+                                        if selected { ACCENT_GREEN } else { TEXT_MUTED },
+                                        110,
+                                    ),
+                                );
+                            });
+                        });
+                    });
+                    if ui
+                        .interact(
+                            map_card.response.rect,
+                            egui::Id::new("map_finland_choice"),
+                            Sense::click(),
+                        )
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked()
+                    {
+                        map_selection.0 = Some(MapId::Finland);
+                    }
+                }
+
+                ui.add_space(14.0);
+                theme::section_header(ui, "CONTROLS", ACCENT_AMBER, None);
+                egui::Grid::new("menu_controls")
+                    .num_columns(2)
+                    .spacing([12.0, 5.0])
+                    .show(ui, |ui| {
+                        menu_control(ui, "W A S D / ↑↓←→", "Pan camera");
+                        menu_control(ui, "SCROLL / Q E", "Zoom camera");
+                        ui.end_row();
+                        menu_control(ui, "Z / X", "Rotate camera");
+                        menu_control(ui, "LEFT CLICK", "Select / move unit");
+                        ui.end_row();
+                        menu_control(ui, "SPACE / ESC", "Pause / resume");
+                        menu_control(ui, "V / T", "SIGINT / research");
+                        ui.end_row();
+                    });
+
+                ui.add_space(18.0);
+                ui.horizontal(|ui| {
+                    if screen == GameScreen::MainMenu {
+                        let start = ui.add_enabled(
+                            selected,
+                            egui::Button::new(
+                                RichText::new("START GAME").strong().color(ACCENT_GREEN),
+                            )
+                            .min_size(Vec2::new(170.0, 36.0)),
+                        );
+                        if start.clicked() {
+                            restart_writer.write(RestartMission);
+                            next_screen.set(GameScreen::Playing);
+                        }
+                        if theme::action_button(
+                            ui,
+                            "QUIT",
+                            ACCENT_RED,
+                            false,
+                            Vec2::new(120.0, 36.0),
+                        )
+                        .clicked()
+                        {
+                            exit_writer.write(AppExit::Success);
+                        }
+                    } else {
+                        if theme::action_button(
+                            ui,
+                            "RESUME",
+                            ACCENT_GREEN,
+                            false,
+                            Vec2::new(112.0, 36.0),
+                        )
+                        .clicked()
+                        {
+                            next_screen.set(GameScreen::Playing);
+                        }
+                        if theme::action_button(
+                            ui,
+                            "RESTART",
+                            ACCENT_AMBER,
+                            false,
+                            Vec2::new(112.0, 36.0),
+                        )
+                        .clicked()
+                        {
+                            restart_writer.write(RestartMission);
+                            next_screen.set(GameScreen::Playing);
+                        }
+                        if theme::action_button(
+                            ui,
+                            "MAIN MENU",
+                            ACCENT_CYAN,
+                            false,
+                            Vec2::new(122.0, 36.0),
+                        )
+                        .clicked()
+                        {
+                            next_screen.set(GameScreen::MainMenu);
+                        }
+                        if theme::action_button(
+                            ui,
+                            "QUIT TO DESKTOP",
+                            ACCENT_RED,
+                            false,
+                            Vec2::new(150.0, 36.0),
+                        )
+                        .clicked()
+                        {
+                            exit_writer.write(AppExit::Success);
+                        }
+                    }
+                });
+            });
+        });
+}
+
+fn menu_control(ui: &mut egui::Ui, keys: &str, action: &str) {
+    ui.horizontal(|ui| {
+        theme::status_pill(ui, keys, ACCENT_CYAN, BG_KEYCAP, BORDER_SUBTLE);
+        ui.label(RichText::new(action).size(10.5).color(TEXT_SECONDARY));
+    });
+}
+
 fn event_color(entry: &str) -> Color32 {
     if entry.contains("lost") || entry.contains("failed") || entry.contains('✖') {
         ACCENT_RED
@@ -542,10 +726,11 @@ fn draw_bottom_bar(ui: &mut egui::Ui) {
                 theme::keycap(ui, "Z·X", "Rotate");
                 theme::keycap(ui, "CLICK", "Select / Move");
                 theme::keycap(ui, "SPACE", "Pause");
+                theme::keycap(ui, "ESC", "Pause menu");
                 theme::keycap(ui, "V", "SIGINT");
                 theme::keycap(ui, "T", "Research");
                 theme::keycap(ui, "R", "Restart");
-                theme::keycap(ui, "ESC", "Close / Deselect");
+                theme::keycap(ui, "RIGHT CLICK", "Deselect");
             });
         });
 }

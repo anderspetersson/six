@@ -51,7 +51,7 @@ fn ground_point(
 }
 
 /// Left-click: nearest live squad within 3.5 units (XZ) gets selected; otherwise
-/// the selected squad is ordered to the clicked ground point. Esc/right-click
+/// the selected squad is ordered to the clicked ground point. Right-click
 /// deselects. Runs after transform propagation so the camera ray is current.
 #[allow(clippy::too_many_arguments)]
 pub fn handle_input(
@@ -69,7 +69,7 @@ pub fn handle_input(
     // and move orders never apply to dead units.
     mut squads: Query<(Entity, &mut Squad, &Transform), Without<super::world::Dead>>,
 ) {
-    if keyboard.just_pressed(KeyCode::Escape) || mouse.just_pressed(MouseButton::Right) {
+    if mouse.just_pressed(MouseButton::Right) {
         player.selected = None;
         return;
     }
