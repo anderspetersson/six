@@ -72,23 +72,21 @@ pub fn build_overlay_assets(
 pub enum LinkQuality {
     Good,
     Degraded,
-    OutOfRange,
-    Jammed,
 }
 
-/// Link quality from distance vs link range, plus jamming.
-pub fn link_quality(distance: f32, link_range: f32, jammed: bool) -> LinkQuality {
+/// Quality of an available link, or `None` when it is out of range or jammed.
+pub fn link_quality(distance: f32, link_range: f32, jammed: bool) -> Option<LinkQuality> {
     if jammed {
-        return LinkQuality::Jammed;
+        return None;
     }
     if distance > link_range {
-        return LinkQuality::OutOfRange;
+        return None;
     }
-    if distance < link_range * 0.6 {
+    Some(if distance < link_range * 0.6 {
         LinkQuality::Good
     } else {
         LinkQuality::Degraded
-    }
+    })
 }
 
 fn color_for(q: LinkQuality) -> Color {
@@ -96,8 +94,6 @@ fn color_for(q: LinkQuality) -> Color {
         // Palette aligned with the modern tactical HUD (theme.rs).
         LinkQuality::Good => Color::srgb(0.20, 0.83, 0.60),
         LinkQuality::Degraded => Color::srgb(0.98, 0.75, 0.14),
-        LinkQuality::OutOfRange => Color::srgb(0.39, 0.45, 0.55),
-        LinkQuality::Jammed => Color::srgb(0.75, 0.14, 0.18),
     }
 }
 
@@ -153,11 +149,7 @@ fn draw_link(
         }
         prev = pt;
     }
-    let node_radius = if quality == LinkQuality::OutOfRange {
-        0.22 + 0.06 * pulse
-    } else {
-        0.35 + 0.1 * pulse
-    };
+    let node_radius = 0.35 + 0.1 * pulse;
     gizmos.sphere(Isometry3d::from_translation(mid_pt), node_radius, color);
 }
 
@@ -385,17 +377,19 @@ pub fn update_comms_overlay(
     {
         let a = *selected_pos;
         for &b in &tactical.hq_positions {
-            let q = link_quality(a.distance(b), link_range, tactical.link_jammed(a, b));
-            draw_link(&mut gizmos, &terrain, a, b, q, pulse);
-            draw_link_target(&mut gizmos, &terrain, b, true, color_for(q));
+            if let Some(q) = link_quality(a.distance(b), link_range, tactical.link_jammed(a, b)) {
+                draw_link(&mut gizmos, &terrain, a, b, q, pulse);
+                draw_link_target(&mut gizmos, &terrain, b, true, color_for(q));
+            }
         }
         for &(entity, b) in &squad_positions {
             if entity == selected {
                 continue;
             }
-            let q = link_quality(a.distance(b), link_range, tactical.link_jammed(a, b));
-            draw_link(&mut gizmos, &terrain, a, b, q, pulse);
-            draw_link_target(&mut gizmos, &terrain, b, false, color_for(q));
+            if let Some(q) = link_quality(a.distance(b), link_range, tactical.link_jammed(a, b)) {
+                draw_link(&mut gizmos, &terrain, a, b, q, pulse);
+                draw_link_target(&mut gizmos, &terrain, b, false, color_for(q));
+            }
         }
 
         if let Some(squad) = tactical
@@ -511,15 +505,12 @@ mod tests {
     use super::*;
     #[test]
     fn quality_thresholds() {
-        assert!(matches!(link_quality(5.0, 18.0, false), LinkQuality::Good));
+        assert_eq!(link_quality(5.0, 18.0, false), Some(LinkQuality::Good));
         assert!(matches!(
             link_quality(15.0, 18.0, false),
-            LinkQuality::Degraded
+            Some(LinkQuality::Degraded)
         ));
-        assert!(matches!(
-            link_quality(20.0, 18.0, false),
-            LinkQuality::OutOfRange
-        ));
-        assert!(matches!(link_quality(5.0, 18.0, true), LinkQuality::Jammed));
+        assert_eq!(link_quality(20.0, 18.0, false), None);
+        assert_eq!(link_quality(5.0, 18.0, true), None);
     }
 }
