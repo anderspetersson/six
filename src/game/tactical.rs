@@ -75,6 +75,7 @@ pub struct TacticalState {
 /// using `sensor_contact_range`.
 pub fn optical_sensor_range(research: &ResearchState) -> f32 {
     research.squad_attack_range().max(research.sensor_range()) * 2.0
+        + research.binoculars_visual_range_bonus()
 }
 
 impl TacticalState {

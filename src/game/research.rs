@@ -1,8 +1,9 @@
-//! Research tree and its money costs (GDD §6, §7). The tree has two branches:
+//! Research tree and its money costs (GDD §6, §7). The tree has three areas:
 //! communications tech (VHF/UHF/HF/Satcom/LTE/EW Sensors, 3 levels each
 //! per GDD §7.1)
 //! and services (Voice, BFT, Plans/Orders, Digital Fires, Digital ISR, 5
-//! levels per GDD §7.2). Purchasing a node spends the research budget.
+//! levels per GDD §7.2), plus optical binoculars research (issue #4).
+//! Purchasing a node spends the research budget.
 
 use bevy::prelude::*;
 
@@ -21,11 +22,16 @@ pub const SERVICES: [&str; 5] = [
 
 /// Simulation time required for one research level to finish.
 pub const RESEARCH_TIME_SECONDS: f32 = 5.0;
+/// Number of binoculars research levels.
+pub const BINOCULARS_MAX_LEVEL: u8 = 2;
+/// Added spotting radius from binoculars, in map units.
+pub const BINOCULARS_VISUAL_RANGE_BONUS: f32 = 6.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResearchTarget {
     Comms { branch: usize, level: u8 },
     Service { level: u8 },
+    Binoculars { level: u8 },
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -46,6 +52,8 @@ pub struct ResearchState {
     pub comms: [u8; 6],
     /// Purchased service level (0 means no service research).
     pub services: u8,
+    /// Purchased binoculars level (0 means unresearched; issue #4).
+    pub binoculars: u8,
     /// Whether the research-tree modal (issue #2) is open. Reset on restart
     /// along with the rest of the state.
     pub modal_open: bool,
@@ -67,6 +75,14 @@ pub fn service_cost(next_level: u8) -> u32 {
         u32::MAX
     } else {
         30 * u32::from(next_level)
+    }
+}
+
+pub fn binoculars_cost(next_level: u8) -> u32 {
+    match next_level {
+        1 => 20,
+        2 => 45,
+        _ => u32::MAX,
     }
 }
 
@@ -162,6 +178,24 @@ impl ResearchState {
         true
     }
 
+    /// Spend the research budget and begin the next binoculars level.
+    pub fn start_binoculars_research(&mut self, funds: &mut f32) -> bool {
+        if self.pending.is_some() || self.binoculars >= BINOCULARS_MAX_LEVEL {
+            return false;
+        }
+        let level = self.binoculars + 1;
+        let cost = binoculars_cost(level) as f32;
+        if *funds < cost {
+            return false;
+        }
+        *funds -= cost;
+        self.pending = Some(ResearchOrder {
+            target: ResearchTarget::Binoculars { level },
+            remaining_seconds: RESEARCH_TIME_SECONDS,
+        });
+        true
+    }
+
     pub fn level(&self, branch: usize) -> u8 {
         self.comms.get(branch).copied().unwrap_or(0)
     }
@@ -207,6 +241,11 @@ impl ResearchState {
     /// see with its weapon, and unlocks the SIGINT view.
     pub fn sensor_range(&self) -> f32 {
         6.0 * f32::from(self.level(EW_SENSORS))
+    }
+    /// Added optical spotting radius from binoculars. This is separate from
+    /// combat and SIGINT sensor ranges.
+    pub fn binoculars_visual_range_bonus(&self) -> f32 {
+        BINOCULARS_VISUAL_RANGE_BONUS * f32::from(self.binoculars.min(BINOCULARS_MAX_LEVEL))
     }
     pub fn max_comms_level(&self) -> u8 {
         self.comms.iter().copied().max().unwrap_or(0)
@@ -265,6 +304,10 @@ pub fn advance_research(mut research: ResMut<ResearchState>, mut log: ResMut<sup
                 "Research complete: {}",
                 SERVICES[level as usize - 1]
             ));
+        }
+        ResearchTarget::Binoculars { level } => {
+            research.binoculars = level;
+            log.push(format!("Research complete: Binoculars level {level}"));
         }
     }
 }

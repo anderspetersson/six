@@ -79,8 +79,7 @@ impl Plugin for GamePlugin {
             .add_message::<SetSpeed>()
             .add_message::<ToggleSigint>()
             .add_message::<ToggleResearchModal>()
-            .add_message::<BuyCommsUpgrade>()
-            .add_message::<BuyService>()
+            .add_message::<BuyResearch>()
             .add_message::<BuyUnit>()
             .add_message::<SetBudgetSplit>()
             .add_message::<ToggleBudgetPopup>()
@@ -152,8 +151,7 @@ impl Plugin for GamePlugin {
                     sigint::toggle_sigint_view,
                     handle_sigint_toggle,
                     handle_research_toggle,
-                    handle_buy_comms,
-                    handle_buy_service,
+                    handle_buy_research,
                     handle_buy_unit,
                     handle_budget_split,
                     handle_select,
@@ -345,13 +343,17 @@ pub struct ToggleSigint;
 #[derive(Debug, Clone, Copy, Message)]
 pub struct ToggleResearchModal;
 
-/// HUD request to start research on the next level of a communications branch.
-#[derive(Debug, Clone, Copy, Message)]
-pub struct BuyCommsUpgrade(pub usize);
+/// A research item the player can start from the research tree.
+#[derive(Debug, Clone, Copy)]
+pub enum ResearchPurchase {
+    Comms(usize),
+    Service,
+    Binoculars,
+}
 
-/// HUD request to start research on the next service level.
+/// HUD request to start a research item.
 #[derive(Debug, Clone, Copy, Message)]
-pub struct BuyService;
+pub struct BuyResearch(pub ResearchPurchase);
 
 /// HUD request to purchase a friendly unit through production.
 #[derive(Debug, Clone, Copy, Message)]
@@ -421,37 +423,41 @@ fn handle_research_toggle(
     }
 }
 
-/// Start research on a communications level when the queue is free and funded.
-fn handle_buy_comms(
+/// Start research when the queue is free and the research budget can cover it.
+fn handle_buy_research(
     mut research: ResMut<research::ResearchState>,
     mut economy: ResMut<economy::EconomyState>,
     mut log: ResMut<EventLog>,
-    mut messages: MessageReader<BuyCommsUpgrade>,
+    mut messages: MessageReader<BuyResearch>,
 ) {
-    for upgrade in messages.read() {
-        if research.start_comms_research(upgrade.0, &mut economy.research_funds) {
-            let level = research.level(upgrade.0) + 1;
-            log.push(format!(
-                "Research started: {} level {level}",
-                research::COMMS_BRANCHES[upgrade.0]
-            ));
-        }
-    }
-}
-
-/// Start research on the next service level when the queue is free and funded.
-fn handle_buy_service(
-    mut research: ResMut<research::ResearchState>,
-    mut economy: ResMut<economy::EconomyState>,
-    mut log: ResMut<EventLog>,
-    mut messages: MessageReader<BuyService>,
-) {
-    for _ in messages.read() {
-        if research.start_service_research(&mut economy.research_funds) {
-            log.push(format!(
-                "Research started: {}",
-                research::SERVICES[research.services as usize]
-            ));
+    for purchase in messages.read() {
+        match purchase.0 {
+            ResearchPurchase::Comms(branch) => {
+                if research.start_comms_research(branch, &mut economy.research_funds) {
+                    let level = research.level(branch);
+                    log.push(format!(
+                        "Research started: {} level {}",
+                        research::COMMS_BRANCHES[branch],
+                        level + 1
+                    ));
+                }
+            }
+            ResearchPurchase::Service => {
+                if research.start_service_research(&mut economy.research_funds) {
+                    log.push(format!(
+                        "Research started: {}",
+                        research::SERVICES[research.services as usize]
+                    ));
+                }
+            }
+            ResearchPurchase::Binoculars => {
+                if research.start_binoculars_research(&mut economy.research_funds) {
+                    log.push(format!(
+                        "Research started: Binoculars level {}",
+                        research.binoculars + 1
+                    ));
+                }
+            }
         }
     }
 }

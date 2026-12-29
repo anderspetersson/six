@@ -26,8 +26,8 @@ use super::tactical::{RosterState, TacticalState};
 use super::theme::{self, *};
 use super::world::UnitKind;
 use super::{
-    BuyCommsUpgrade, BuyService, BuyUnit, EventLog, GameScreen, MapId, MapSelection, MissionState,
-    MissionStatus, RestartMission, SelectSquad, SetBudgetSplit, SetSpeed, ToggleBudgetPopup,
+    BuyResearch, BuyUnit, EventLog, GameScreen, MapId, MapSelection, MissionState, MissionStatus,
+    ResearchPurchase, RestartMission, SelectSquad, SetBudgetSplit, SetSpeed, ToggleBudgetPopup,
     ToggleResearchModal, ToggleSigint, ToggleSimulationPause,
 };
 
@@ -200,8 +200,7 @@ pub fn hud_panels(
     mut restart_writer: MessageWriter<RestartMission>,
     mut sigint_writer: MessageWriter<ToggleSigint>,
     mut research_writer: MessageWriter<ToggleResearchModal>,
-    mut buy_comms_writer: MessageWriter<BuyCommsUpgrade>,
-    mut buy_service_writer: MessageWriter<BuyService>,
+    mut buy_research_writer: MessageWriter<BuyResearch>,
     sigint: Res<SigintState>,
     research: Res<ResearchState>,
     economy: Res<EconomyState>,
@@ -272,8 +271,7 @@ pub fn hud_panels(
                         ui,
                         &research,
                         &economy,
-                        &mut buy_comms_writer,
-                        &mut buy_service_writer,
+                        &mut buy_research_writer,
                         &mut research_writer,
                     );
                 });
@@ -1565,8 +1563,7 @@ fn research_modal(
     ui: &mut egui::Ui,
     research: &ResearchState,
     economy: &EconomyState,
-    buy_comms_writer: &mut MessageWriter<BuyCommsUpgrade>,
-    buy_service_writer: &mut MessageWriter<BuyService>,
+    buy_research_writer: &mut MessageWriter<BuyResearch>,
     research_writer: &mut MessageWriter<ToggleResearchModal>,
 ) {
     ui.set_min_height(RESEARCH_MODAL_CONTENT_MIN_HEIGHT);
@@ -1653,7 +1650,7 @@ fn research_modal(
             ui,
             research,
             economy,
-            buy_comms_writer,
+            buy_research_writer,
             &[
                 research::VHF,
                 research::UHF,
@@ -1661,40 +1658,108 @@ fn research_modal(
                 research::SATCOM,
                 research::LTE,
             ],
-            "COMMUNICATIONS",
-            "5 BRANCHES · LV 1–3",
-            ACCENT_CYAN,
         ),
-        ResearchTreeTab::Sensors => draw_comms_tree(
-            ui,
-            research,
-            economy,
-            buy_comms_writer,
-            &[research::EW_SENSORS],
-            "EW / SIGINT SENSORS",
-            "SENSOR RANGE · LV 1–3",
-            ACCENT_PURPLE,
-        ),
-        ResearchTreeTab::Services => draw_services_tree(ui, research, economy, buy_service_writer),
+        ResearchTreeTab::Sensors => {
+            ui.columns(2, |columns| {
+                draw_binoculars_tree(&mut columns[0], research, economy, buy_research_writer);
+                draw_comms_tree(
+                    &mut columns[1],
+                    research,
+                    economy,
+                    buy_research_writer,
+                    &[research::EW_SENSORS],
+                );
+            });
+        }
+        ResearchTreeTab::Services => draw_services_tree(ui, research, economy, buy_research_writer),
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+fn draw_binoculars_tree(
+    ui: &mut egui::Ui,
+    research: &ResearchState,
+    economy: &EconomyState,
+    buy_writer: &mut MessageWriter<BuyResearch>,
+) {
+    let tree_width = ui.available_width();
+    let tree_height = 230.0;
+    let (tree_rect, _) = ui.allocate_exact_size(Vec2::new(tree_width, tree_height), Sense::hover());
+    let branch_rect = Rect::from_min_size(
+        Pos2::new(tree_rect.left(), tree_rect.top() + 3.0),
+        Vec2::new(tree_width, 34.0),
+    );
+    let level_rects: [Rect; 2] = std::array::from_fn(|level_index| {
+        Rect::from_min_size(
+            Pos2::new(
+                tree_rect.center().x - tree_width * 0.44,
+                branch_rect.bottom() + 10.0 + level_index as f32 * 58.0,
+            ),
+            Vec2::new(tree_width * 0.88, 46.0),
+        )
+    });
+
+    let painter = ui.painter();
+    let mut previous = branch_rect;
+    for node_rect in level_rects.iter().copied() {
+        painter.line_segment(
+            [previous.center_bottom(), node_rect.center_top()],
+            Stroke::new(1.5, with_alpha(ACCENT_CYAN, 125)),
+        );
+        previous = node_rect;
+    }
+
+    paint_branch_root(ui, branch_rect, "BINOCULARS", ACCENT_CYAN);
+    for (level_index, node_rect) in level_rects.into_iter().enumerate() {
+        let level = level_index as u8 + 1;
+        let owned = research.binoculars >= level;
+        let is_next = research.binoculars + 1 == level;
+        let target = research::ResearchTarget::Binoculars { level };
+        let progress = research.progress_for(target);
+        let cost = research::binoculars_cost(level);
+        let affordable = is_next
+            && progress.is_none()
+            && research.pending.is_none()
+            && economy.research_funds >= cost as f32;
+        let status = research_node_status(
+            owned,
+            is_next,
+            affordable,
+            cost as f32,
+            economy,
+            progress,
+            research.pending.is_some(),
+        );
+        if paint_research_node(
+            ui,
+            node_rect,
+            egui::Id::new(("binoculars-research-node", level)),
+            &format!("LEVEL {level}"),
+            binoculars_effect_short(level),
+            &status,
+            ACCENT_CYAN,
+            owned,
+            affordable,
+            progress,
+        ) && affordable
+        {
+            buy_writer.write(BuyResearch(ResearchPurchase::Binoculars));
+        }
+    }
+}
+
 fn draw_comms_tree(
     ui: &mut egui::Ui,
     research: &ResearchState,
     economy: &EconomyState,
-    buy_comms_writer: &mut MessageWriter<BuyCommsUpgrade>,
+    buy_research_writer: &mut MessageWriter<BuyResearch>,
     branches: &[usize],
-    title: &str,
-    right_tag: &str,
-    section_accent: Color32,
 ) {
-    theme::section_header(ui, title, section_accent, Some(right_tag));
-
     let tree_width = ui.available_width();
     let column_gap = 10.0;
-    let column_width = ((tree_width - column_gap * 4.0) / 5.0).max(48.0);
+    let column_count = branches.len().max(1);
+    let column_width = ((tree_width - column_gap * column_count.saturating_sub(1) as f32)
+        / column_count as f32)
+        .max(48.0);
     let content_width =
         column_width * branches.len() as f32 + column_gap * branches.len().saturating_sub(1) as f32;
     let content_left = ((tree_width - content_width) * 0.5).max(0.0);
@@ -1792,7 +1857,7 @@ fn draw_comms_tree(
                 progress,
             ) && affordable
             {
-                buy_comms_writer.write(BuyCommsUpgrade(branch));
+                buy_research_writer.write(BuyResearch(ResearchPurchase::Comms(branch)));
             }
         }
     }
@@ -1802,7 +1867,7 @@ fn draw_services_tree(
     ui: &mut egui::Ui,
     research: &ResearchState,
     economy: &EconomyState,
-    buy_service_writer: &mut MessageWriter<BuyService>,
+    buy_research_writer: &mut MessageWriter<BuyResearch>,
 ) {
     theme::section_header(
         ui,
@@ -1870,7 +1935,7 @@ fn draw_services_tree(
             progress,
         ) && affordable
         {
-            buy_service_writer.write(BuyService);
+            buy_research_writer.write(BuyResearch(ResearchPurchase::Service));
         }
     }
 }
@@ -1941,6 +2006,14 @@ fn comms_effect_short(branch: usize, level: u8) -> &'static str {
         research::SATCOM => "+1.2 atk range · +1 dmg",
         research::LTE => "+6 comms range",
         research::EW_SENSORS => "+6 sensor range",
+        _ => "",
+    }
+}
+
+fn binoculars_effect_short(level: u8) -> &'static str {
+    match level {
+        1 => "+6 visual range",
+        2 => "+12 total visual range",
         _ => "",
     }
 }
