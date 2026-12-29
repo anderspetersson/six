@@ -183,13 +183,6 @@ pub fn top_bar_frame() -> Frame {
         .stroke(Stroke::new(1.0, BORDER_SUBTLE))
 }
 
-pub fn bottom_bar_frame() -> Frame {
-    Frame::new()
-        .fill(BG_BAR)
-        .inner_margin(Margin::symmetric(12, 6))
-        .stroke(Stroke::new(1.0, BORDER_SUBTLE))
-}
-
 pub fn side_panel_frame() -> Frame {
     Frame::new()
         .fill(BG_PANEL)
@@ -421,28 +414,6 @@ pub fn level_pips(ui: &mut egui::Ui, current: u8, max: u8, accent: Color32) {
             StrokeKind::Inside,
         );
     }
-}
-
-/// Keyboard shortcut hint with a crisp keycap badge.
-pub fn keycap(ui: &mut egui::Ui, key: &str, label: &str) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        Frame::new()
-            .fill(BG_KEYCAP)
-            .corner_radius(CornerRadius::same(4))
-            .inner_margin(Margin::symmetric(5, 1))
-            .stroke(Stroke::new(1.0, BORDER_STRONG))
-            .show(ui, |ui| {
-                ui.label(
-                    RichText::new(key)
-                        .size(9.5)
-                        .strong()
-                        .color(TEXT_PRIMARY)
-                        .family(FontFamily::Monospace),
-                );
-            });
-        ui.label(RichText::new(label).size(10.5).color(TEXT_MUTED));
-    });
 }
 
 /// Painted horizontal RF signal strength meter (replacing ASCII blocks).

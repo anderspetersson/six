@@ -27,7 +27,7 @@
 | Simulation | **Deterministic fixed tick**, pausable, optionally sped up | The "tick" readout in the reference HUD becomes a real feature: deterministic ticks enable replays, undo of placements, and later async multiplayer. Network sim is a pure function of (topology, spectrum assignment, environment, events). |
 | Network model | **Graph in ECS**: entities = nodes (radios, relays, antennas, servers), components carry links (edges) with bandwidth/latency/integrity; a `SignalSim` system propagates per-service demands through the graph each tick | Terrain path-loss computed from a heightmap into a precomputed cost grid; jamming is a volumetric "degradation field" added to the grid. |
 | Rendering | `bevy_pbr`, roughness 1.0, flat shading, no textures, per-biome pastel palettes | Low-poly blocky meshes; comms overlay rendered as emissive node/link geometry + arc lines above the world. Outline pass (`bevy_mod_outline` or custom) for selection. Angled top-down camera (perspective, ~55°), pan/zoom; optional "plan view" toggle matching the reference screenshot. |
-| UI | `bevy_ui` for the game HUD; `bevy_egui` for debug overlays and the dev tooling panel | HUD mirrors the reference: top bar (budget, tick, clock), right-side scrolling service/contract list, bottom tool palette. |
+| UI | `bevy_ui` for the game HUD; `bevy_egui` for debug overlays and the dev tooling panel | HUD mirrors the reference: top bar (budget, tick, clock) and right-side scrolling service/contract list; keyboard and mouse controls are listed in the startup and pause menus. |
 | Physics | None required for v1 | Rapier only if we later add physical projectiles/EMP effects; the signal sim is graph-based, not raycast. |
 | Assets | `bevy_asset` + hot reload | Meshes authored in Blender, exported glTF; palettes as materials. |
 | Tooling | `bevy-inspector-egui`, custom "net analyser" debug view | Needed because the sim's failures must be diagnosable by the dev, let alone the player. |
@@ -120,7 +120,7 @@ Applied here:
 - **World:** the NATO eastern-flank map — the streamed topo background shows the real geography (Baltic Sea, Vistula, cities, vegetation), and the front line is marked with an amber line and posts. Readable silhouette over realism.
 - **Units:** flat **NATO APP-6(E) Version 2** map symbols (mechanized infantry, mortar, field artillery, Signal Battalion HQ, hostile infantry, hostile EW) generated via `milsymbol` and rasterized to RGBA textures on ground-anchored planes — kept north-up and unlit for legibility (issue #14). Non-military 2D decorations (trees, hedgerows) are removed since the Esri World Topo Map provides terrain detail.
 - **The network overlay is the visual centerpiece:** emissive nodes, arcing link lines colored by quality (green/amber/red), thickness by capacity, pulse animations for active traffic. Jammers render as pulsing dark-red cones.
-- **UI:** dark panels over the 3D world, right-side scrolling contract list (directly analogous to the reference's campaign list), top bar with tick/clock/budget, bottom tool palette.
+- **UI:** dark panels over the 3D world, right-side scrolling contract list (directly analogous to the reference's campaign list), and a top bar with tick/clock/budget. Keyboard and mouse controls are listed in the startup and pause menus.
 
 ---
 

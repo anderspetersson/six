@@ -4,7 +4,7 @@
 //! - Left unit rail with clickable unit icons and selected-unit details,
 //!   plus a bottom-left color-coded event log.
 //! - Persistent right-side unit production panel and top-bar income controls.
-//! - Bottom control bar: compact keycap shortcut badges.
+//! - Startup and pause menus share a complete keyboard and mouse controls list.
 //! - Centered Research Tree modal over a dimmed scrim with 2×3 card grid
 //!   and connected sequential Services pipeline.
 //! - Floating SIGINT panel with RF spectrum analyzer strip and signal meters.
@@ -109,7 +109,7 @@ pub fn hud_side_panel(
     };
     theme::apply_theme(ctx);
     let viewport = ctx.viewport_rect();
-    let mut ui = egui::Ui::new(
+    let ui = egui::Ui::new(
         ctx.clone(),
         "main".into(),
         UiBuilder::new().max_rect(viewport),
@@ -124,7 +124,6 @@ pub fn hud_side_panel(
         &mut select_writer,
     );
     draw_event_log(&ui, &log);
-    draw_bottom_bar(&mut ui);
 }
 
 pub fn hud_production_panel(
@@ -741,7 +740,7 @@ fn production_row(
 
 fn draw_event_log(ui: &egui::Ui, log: &EventLog) {
     egui::Area::new(egui::Id::new("event_log"))
-        .anchor(Align2::LEFT_BOTTOM, [12.0, -46.0])
+        .anchor(Align2::LEFT_BOTTOM, [12.0, -12.0])
         .order(egui::Order::Middle)
         .show(ui, |ui| {
             theme::floating_panel_frame(ACCENT_AMBER).show(ui, |ui| {
@@ -892,8 +891,13 @@ fn draw_game_menu(
                         menu_control(ui, "Z / X", "Rotate camera");
                         menu_control(ui, "LEFT CLICK", "Select / move unit");
                         ui.end_row();
+                        menu_control(ui, "RIGHT CLICK", "Deselect unit");
                         menu_control(ui, "SPACE / ESC", "Pause / resume");
-                        menu_control(ui, "V / T", "SIGINT / research");
+                        ui.end_row();
+                        menu_control(ui, "V", "SIGINT view");
+                        menu_control(ui, "T", "Research tree");
+                        ui.end_row();
+                        menu_control(ui, "R", "Restart mission");
                         ui.end_row();
                     });
 
@@ -992,27 +996,6 @@ fn event_color(entry: &str) -> Color32 {
     } else {
         TEXT_SECONDARY
     }
-}
-
-fn draw_bottom_bar(ui: &mut egui::Ui) {
-    egui::Panel::bottom("hints")
-        .show_separator_line(false)
-        .frame(theme::bottom_bar_frame())
-        .show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 12.0;
-                theme::keycap(ui, "WASD", "Pan");
-                theme::keycap(ui, "SCROLL / Q·E", "Zoom");
-                theme::keycap(ui, "Z·X", "Rotate");
-                theme::keycap(ui, "CLICK", "Select / Move");
-                theme::keycap(ui, "SPACE", "Pause");
-                theme::keycap(ui, "ESC", "Pause menu");
-                theme::keycap(ui, "V", "SIGINT");
-                theme::keycap(ui, "T", "Research");
-                theme::keycap(ui, "R", "Restart");
-                theme::keycap(ui, "RIGHT CLICK", "Deselect");
-            });
-        });
 }
 
 fn draw_sigint_panel(
