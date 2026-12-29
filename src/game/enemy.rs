@@ -373,7 +373,7 @@ pub fn can_engage_enemy(
 /// All positions and ranges come from the `TacticalState` snapshot
 /// built by `compute_tactical_state`, so no live-unit query is
 /// recomputed here and `Without<Dead>` replaces `hp > 0` checks.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn resolve_combat(
     mut commands: Commands,
     mut mission: ResMut<super::MissionState>,
@@ -381,8 +381,14 @@ pub fn resolve_combat(
     mut research: ResMut<ResearchState>,
     effect_assets: Res<super::effects::EffectAssets>,
     tactical: Res<super::tactical::TacticalState>,
-    mut enemies: Query<(Entity, &mut Enemy, &mut Health, &Transform), Without<Dead>>,
-    mut squads: Query<(Entity, &mut Squad, &mut Health, &Transform), Without<Dead>>,
+    mut enemies: Query<
+        (Entity, &mut Enemy, &mut Health, &Transform),
+        (Without<Squad>, Without<Dead>),
+    >,
+    mut squads: Query<
+        (Entity, &mut Squad, &mut Health, &Transform),
+        (Without<Enemy>, Without<Dead>),
+    >,
 ) {
     // Fixed timestep: one damage/cooldown tick per `FixedUpdate` run.
     let dt = 1.0 / TICK_HZ as f32;
@@ -648,5 +654,15 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn resolve_combat_system_has_no_query_conflicts() {
+        let mut world = World::new();
+        let mut schedule = Schedule::default();
+        schedule.add_systems(resolve_combat);
+        schedule
+            .initialize(&mut world)
+            .expect("resolve_combat must not have conflicting ECS queries (B0001)");
     }
 }
