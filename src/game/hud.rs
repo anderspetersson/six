@@ -1593,7 +1593,7 @@ fn draw_comms_tree(
                 node_rect,
                 egui::Id::new(("comms-research-node", branch, level)),
                 &format!("LEVEL {level}"),
-                comms_effect_short(branch),
+                comms_effect_short(branch, level),
                 &status,
                 accent,
                 owned,
@@ -1718,11 +1718,15 @@ fn paint_branch_root(ui: &egui::Ui, rect: Rect, name: &str, accent: Color32) {
     );
 }
 
-fn comms_effect_short(branch: usize) -> &'static str {
+fn comms_effect_short(branch: usize, level: u8) -> &'static str {
     match branch {
-        research::VHF => "+4 link range",
-        research::UHF => "+0.24 squad speed",
-        research::HF => "comms jam resistance",
+        research::VHF if level == 1 => "+4 link range",
+        research::VHF if level == 2 => "+4 range · freq hop",
+        research::VHF => "+4 range · fast freq hop",
+        research::UHF if level == 1 => "+0.24 squad speed",
+        research::UHF if level == 2 => "+0.24 speed · freq hop",
+        research::UHF => "+0.24 speed · fast freq hop",
+        research::HF => "Freq hopping · anti-jam",
         research::SATCOM => "+1.2 atk range · +1 dmg",
         research::LTE => "+6 comms range",
         research::EW_SENSORS => "+6 sensor range",

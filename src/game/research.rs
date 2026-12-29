@@ -57,11 +57,17 @@ pub const LTE: usize = 4;
 pub const EW_SENSORS: usize = 5;
 
 /// Human-readable effect of one level of a branch / service, for the HUD.
-pub fn branch_effect(branch: usize, _level: u8) -> &'static str {
+pub fn branch_effect(branch: usize, level: u8) -> &'static str {
     match branch {
+        VHF if level == 1 => "+4 link range",
+        VHF if level == 2 => "+4 link range · frequency hopping halves jamming",
+        VHF if level >= 3 => "+4 link range · frequency hopping prevents jamming",
         VHF => "+4 link range",
+        UHF if level == 1 => "+0.24 squad speed",
+        UHF if level == 2 => "+0.24 squad speed · frequency hopping halves jamming",
+        UHF if level >= 3 => "+0.24 squad speed · frequency hopping prevents jamming",
         UHF => "+0.24 squad speed",
-        HF => "comms jam resistance (Lv2: immune)",
+        HF => "frequency hopping protects comms from jamming (Lv2: immune)",
         SATCOM => "+1.2 attack range, +1 damage",
         LTE => "+6 comms range (sensor sharing)",
         EW_SENSORS => "+6 sensor range (SIGINT view)",
@@ -110,13 +116,15 @@ impl ResearchState {
     pub fn attack_cooldown(&self) -> f32 {
         if self.services >= 4 { 1.1 } else { 1.6 }
     }
-    /// HF level 1 halves the radius in which enemy EW disrupts comms.
+    /// HF level 1 or VHF/UHF level 2 frequency hopping halves the radius in
+    /// which enemy EW disrupts comms.
     pub fn jam_resistant(&self) -> bool {
-        self.level(HF) >= 1
+        self.level(HF) >= 1 || self.level(VHF) >= 2 || self.level(UHF) >= 2
     }
-    /// HF level 2 makes friendly comms immune to enemy EW disruption.
+    /// HF level 2 or VHF/UHF level 3 frequency hopping makes friendly comms
+    /// immune to enemy EW disruption.
     pub fn jam_immune(&self) -> bool {
-        self.level(HF) >= 2
+        self.level(HF) >= 2 || self.level(VHF) >= 3 || self.level(UHF) >= 3
     }
     /// How far a squad's EW sensor can detect an emitter (issue #1).
     /// 0 without EW Sensors; +6 per level (6 / 12 / 18). Detection beyond

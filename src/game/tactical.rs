@@ -58,7 +58,8 @@ pub struct TacticalState {
     pub jammer_positions: Vec<Vec3>,
     pub hq_positions: Vec<Vec3>,
     pub link_range: f32,
-    /// HF research reduces the effective jamming radius; level 2 removes it.
+    /// VHF, UHF, or HF frequency-hopping research reduces the effective
+    /// jamming radius; level 2 removes it.
     pub jam_resistant: bool,
     pub jam_immune: bool,
     pub sensor_range: f32,

@@ -147,11 +147,11 @@ Research is **global**: buying a node raises the level for the whole battalion a
 | 2 | New VHF | New UHF | New HF | LEO | 3.5G |
 | 3 | New VHF with relay | Mesh UHF | HF with ALE | Star LEO  | 4G |
 
-- **VHF** — comms range: +4 per level (base 18). Wider range = squads can share sensor contacts farther apart.
+- **VHF** — comms range: +4 per level (base 18). Level 1 adds range; level 2 introduces frequency hopping, which halves the effective jamming radius; level 3 makes comms immune. Wider range = squads can share sensor contacts farther apart.
 - **LTE** — comms range: **+6 per level**. LTE is a data link, so it widens the same link range that gates sensor sharing more than VHF does. **LTE does not raise squad HP** (issue #6 removed the old HP bonus — HP is fixed at 10).
 - **EW Sensors** — sensor range: **+6 per level** (6 / 12 / 18). The only branch that is not a comms range: it widens the range in which every friendly unit's sensor can detect an enemy emitter (see the SIGINT view below).
-- **UHF** — squad speed: +0.24 per level (movement runs at one fifth of the original pace).
-- **HF** — comms jam resistance: level 1 halves the effective jamming radius, and level 2 prevents jamming. Jamming blocks sensor sharing across affected links but does not reduce a unit's weapon damage.
+- **UHF** — squad speed: +0.24 per level (movement runs at one fifth of the original pace). Level 1 adds speed; level 2 introduces frequency hopping, which halves the effective jamming radius; level 3 makes comms immune.
+- **HF** — frequency hopping protects comms from jamming: level 1 halves the effective jamming radius, and level 2 makes comms immune. The strongest available protection across VHF, UHF, and HF applies; effects do not stack. Jamming blocks sensor sharing across affected links but does not reduce a unit's weapon damage.
 - **Satcom** — attack range +1.2 and damage +1 per level.
 
 **Sensor sharing** (issue #6): every friendly unit has a sensor. Infantry can engage a contact it detects directly. A unit can also use an enemy contact detected by another friendly sensor within **comms range** (`link_range`, widened by VHF/LTE); a jammer field crossing that link blocks the shared contact. Shared contacts deal +1 damage. Sensor sharing is gated by **comms range only — not BFT**. BFT (Services Lv2) is about *friendly* positions (blue-force tracking), not enemy contacts; see issue #8 for the deferred BFT implementation.
