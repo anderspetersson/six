@@ -455,9 +455,12 @@ fn draw_top_bar(
                             });
                         });
 
-                    // Research button shows the available research budget.
-                    let research_label =
-                        format!("RESEARCH [T]  ${:.0}", economy.research_funds.floor());
+                    // The button keeps research progress visible while the tree is closed.
+                    let research_progress = research.progress();
+                    let research_label = research_progress.map_or_else(
+                        || format!("RESEARCH [T]  ${:.0}", economy.research_funds.floor()),
+                        |progress| format!("RESEARCH [T] {:.0}%", progress * 100.0),
+                    );
                     if theme::fixed_action_button(
                         ui,
                         research_label,
@@ -465,6 +468,10 @@ fn draw_top_bar(
                         research.modal_open,
                         Vec2::new(134.0, TOP_BAR_CONTROL_HEIGHT),
                     )
+                    .on_hover_text(research_progress.map_or_else(
+                        || "Open research tree".to_owned(),
+                        |progress| format!("Research in progress: {:.0}%", progress * 100.0),
+                    ))
                     .clicked()
                     {
                         research_writer.write(ToggleResearchModal);
@@ -1757,9 +1764,21 @@ fn draw_comms_tree(
             let level = level_index as u8 + 1;
             let owned = current_level >= level;
             let is_next = current_level + 1 == level;
+            let progress = research.progress_for(research::ResearchTarget::Comms { branch, level });
             let cost = research::comms_cost(level);
-            let affordable = is_next && economy.research_funds >= cost as f32;
-            let status = research_node_status(owned, is_next, affordable, cost as f32, economy);
+            let affordable = is_next
+                && progress.is_none()
+                && research.pending.is_none()
+                && economy.research_funds >= cost as f32;
+            let status = research_node_status(
+                owned,
+                is_next,
+                affordable,
+                cost as f32,
+                economy,
+                progress,
+                research.pending.is_some(),
+            );
             if paint_research_node(
                 ui,
                 node_rect,
@@ -1770,6 +1789,7 @@ fn draw_comms_tree(
                 accent,
                 owned,
                 affordable,
+                progress,
             ) && affordable
             {
                 buy_comms_writer.write(BuyCommsUpgrade(branch));
@@ -1822,9 +1842,21 @@ fn draw_services_tree(
         let level = idx as u8 + 1;
         let owned = research.services >= level;
         let is_next = research.services + 1 == level;
+        let progress = research.progress_for(research::ResearchTarget::Service { level });
         let cost = research::service_cost(level);
-        let affordable = is_next && economy.research_funds >= cost as f32;
-        let status = research_node_status(owned, is_next, affordable, cost as f32, economy);
+        let affordable = is_next
+            && progress.is_none()
+            && research.pending.is_none()
+            && economy.research_funds >= cost as f32;
+        let status = research_node_status(
+            owned,
+            is_next,
+            affordable,
+            cost as f32,
+            economy,
+            progress,
+            research.pending.is_some(),
+        );
         if paint_research_node(
             ui,
             node_rect,
@@ -1835,6 +1867,7 @@ fn draw_services_tree(
             ACCENT_GREEN,
             owned,
             affordable,
+            progress,
         ) && affordable
         {
             buy_service_writer.write(BuyService);
@@ -1848,11 +1881,17 @@ fn research_node_status(
     affordable: bool,
     cost: f32,
     economy: &EconomyState,
+    progress: Option<f32>,
+    queue_busy: bool,
 ) -> String {
-    if owned {
+    if let Some(progress) = progress {
+        format!("RESEARCHING · {:.0}%", progress * 100.0)
+    } else if owned {
         "RESEARCHED".to_owned()
     } else if affordable {
         format!("RESEARCH · ${cost:.0}")
+    } else if is_next && queue_busy {
+        "QUEUE BUSY".to_owned()
     } else if is_next {
         format!(
             "NEED ${:.0}",
@@ -1918,9 +1957,11 @@ fn paint_research_node(
     accent: Color32,
     owned: bool,
     affordable: bool,
+    progress: Option<f32>,
 ) -> bool {
     let response = ui.interact(rect, id, Sense::click());
-    let active = affordable && !owned;
+    let can_start = affordable && !owned;
+    let active = can_start || progress.is_some();
     let color = if owned {
         ACCENT_GREEN
     } else if active {
@@ -1976,8 +2017,20 @@ fn paint_research_node(
         egui::FontId::new(8.0, FontFamily::Monospace),
         color,
     );
+    if let Some(progress) = progress {
+        let bar = Rect::from_min_size(
+            Pos2::new(rect.left() + 7.0, rect.bottom() - 4.0),
+            Vec2::new((rect.width() - 14.0).max(0.0), 2.0),
+        );
+        painter.rect_filled(bar, CornerRadius::same(1), with_alpha(accent, 45));
+        painter.rect_filled(
+            Rect::from_min_size(bar.min, Vec2::new(bar.width() * progress, bar.height())),
+            CornerRadius::same(1),
+            accent,
+        );
+    }
 
-    if active && response.hovered() {
+    if can_start && response.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     response

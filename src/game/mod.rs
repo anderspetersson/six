@@ -101,6 +101,7 @@ impl Plugin for GamePlugin {
                     effects::update_effects,
                     economy::tick_income,
                     economy::advance_production,
+                    research::advance_research,
                     advance_sim_clock,
                 )
                     .chain()
@@ -344,11 +345,11 @@ pub struct ToggleSigint;
 #[derive(Debug, Clone, Copy, Message)]
 pub struct ToggleResearchModal;
 
-/// HUD request to buy one level of a communications branch.
+/// HUD request to start research on the next level of a communications branch.
 #[derive(Debug, Clone, Copy, Message)]
 pub struct BuyCommsUpgrade(pub usize);
 
-/// HUD request to buy the next service level.
+/// HUD request to start research on the next service level.
 #[derive(Debug, Clone, Copy, Message)]
 pub struct BuyService;
 
@@ -420,25 +421,38 @@ fn handle_research_toggle(
     }
 }
 
-/// Apply a `BuyCommsUpgrade` message.
+/// Start research on a communications level when the queue is free and funded.
 fn handle_buy_comms(
     mut research: ResMut<research::ResearchState>,
     mut economy: ResMut<economy::EconomyState>,
+    mut log: ResMut<EventLog>,
     mut messages: MessageReader<BuyCommsUpgrade>,
 ) {
     for upgrade in messages.read() {
-        research.buy_comms(upgrade.0, &mut economy.research_funds);
+        if research.start_comms_research(upgrade.0, &mut economy.research_funds) {
+            let level = research.level(upgrade.0) + 1;
+            log.push(format!(
+                "Research started: {} level {level}",
+                research::COMMS_BRANCHES[upgrade.0]
+            ));
+        }
     }
 }
 
-/// Apply a `BuyService` message.
+/// Start research on the next service level when the queue is free and funded.
 fn handle_buy_service(
     mut research: ResMut<research::ResearchState>,
     mut economy: ResMut<economy::EconomyState>,
+    mut log: ResMut<EventLog>,
     mut messages: MessageReader<BuyService>,
 ) {
     for _ in messages.read() {
-        research.buy_service(&mut economy.research_funds);
+        if research.start_service_research(&mut economy.research_funds) {
+            log.push(format!(
+                "Research started: {}",
+                research::SERVICES[research.services as usize]
+            ));
+        }
     }
 }
 

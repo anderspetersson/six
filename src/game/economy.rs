@@ -6,6 +6,7 @@ use bevy::prelude::*;
 
 pub const INCOME_PER_SECOND: f32 = 8.0;
 pub const UNIT_BUILD_TIME: f32 = 8.0;
+pub const STARTING_FUNDS: u32 = 1_000;
 
 pub fn unit_cost(kind: UnitKind) -> u32 {
     match kind {
@@ -36,10 +37,14 @@ pub struct EconomyState {
 
 impl Default for EconomyState {
     fn default() -> Self {
+        // The opening grant uses the same split as automatic income.
+        let production_percent = 60;
+        let starting_funds = STARTING_FUNDS as f32;
+        let production_funds = starting_funds * f32::from(production_percent) / 100.0;
         Self {
-            research_funds: 0.0,
-            production_funds: 0.0,
-            production_percent: 60,
+            research_funds: starting_funds - production_funds,
+            production_funds,
+            production_percent,
             total_earned: 0.0,
             budget_popup_open: false,
             pending: None,

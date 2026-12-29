@@ -19,6 +19,27 @@ pub const SERVICES: [&str; 5] = [
     "Digital ISR",
 ];
 
+/// Simulation time required for one research level to finish.
+pub const RESEARCH_TIME_SECONDS: f32 = 5.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResearchTarget {
+    Comms { branch: usize, level: u8 },
+    Service { level: u8 },
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ResearchOrder {
+    pub target: ResearchTarget,
+    pub remaining_seconds: f32,
+}
+
+impl ResearchOrder {
+    pub fn progress(self) -> f32 {
+        (1.0 - self.remaining_seconds / RESEARCH_TIME_SECONDS).clamp(0.0, 1.0)
+    }
+}
+
 #[derive(Resource, Default)]
 pub struct ResearchState {
     /// Purchased level per communications branch (0 means unresearched).
@@ -28,6 +49,8 @@ pub struct ResearchState {
     /// Whether the research-tree modal (issue #2) is open. Reset on restart
     /// along with the rest of the state.
     pub modal_open: bool,
+    /// Only one research order can run at a time.
+    pub pending: Option<ResearchOrder>,
 }
 
 pub fn comms_cost(next_level: u8) -> u32 {
@@ -87,6 +110,58 @@ pub fn service_effect(level: u8) -> &'static str {
 }
 
 impl ResearchState {
+    pub fn progress_for(&self, target: ResearchTarget) -> Option<f32> {
+        self.pending
+            .filter(|order| order.target == target)
+            .map(ResearchOrder::progress)
+    }
+
+    pub fn progress(&self) -> Option<f32> {
+        self.pending.map(ResearchOrder::progress)
+    }
+
+    /// Spend the research budget and begin the next communications level.
+    pub fn start_comms_research(&mut self, branch: usize, funds: &mut f32) -> bool {
+        if self.pending.is_some() {
+            return false;
+        }
+        let Some(cur) = self.comms.get(branch).copied() else {
+            return false;
+        };
+        if cur >= COMMS_MAX_LEVEL {
+            return false;
+        }
+        let level = cur + 1;
+        let cost = comms_cost(level) as f32;
+        if *funds < cost {
+            return false;
+        }
+        *funds -= cost;
+        self.pending = Some(ResearchOrder {
+            target: ResearchTarget::Comms { branch, level },
+            remaining_seconds: RESEARCH_TIME_SECONDS,
+        });
+        true
+    }
+
+    /// Spend the research budget and begin the next service level.
+    pub fn start_service_research(&mut self, funds: &mut f32) -> bool {
+        if self.pending.is_some() || self.services >= SERVICES.len() as u8 {
+            return false;
+        }
+        let level = self.services + 1;
+        let cost = service_cost(level) as f32;
+        if *funds < cost {
+            return false;
+        }
+        *funds -= cost;
+        self.pending = Some(ResearchOrder {
+            target: ResearchTarget::Service { level },
+            remaining_seconds: RESEARCH_TIME_SECONDS,
+        });
+        true
+    }
+
     pub fn level(&self, branch: usize) -> u8 {
         self.comms.get(branch).copied().unwrap_or(0)
     }
@@ -162,6 +237,35 @@ impl ResearchState {
         *funds -= cost as f32;
         self.services = next;
         true
+    }
+}
+
+/// Advance the active research order and apply its upgrade when it completes.
+pub fn advance_research(mut research: ResMut<ResearchState>, mut log: ResMut<super::EventLog>) {
+    let Some(order) = research.pending.as_mut() else {
+        return;
+    };
+    order.remaining_seconds -= super::TICK_DELTA_SECONDS;
+    if order.remaining_seconds > 0.0 {
+        return;
+    }
+
+    let order = research.pending.take().expect("completed research order");
+    match order.target {
+        ResearchTarget::Comms { branch, level } => {
+            research.comms[branch] = level;
+            log.push(format!(
+                "Research complete: {} level {level}",
+                COMMS_BRANCHES[branch]
+            ));
+        }
+        ResearchTarget::Service { level } => {
+            research.services = level;
+            log.push(format!(
+                "Research complete: {}",
+                SERVICES[level as usize - 1]
+            ));
+        }
     }
 }
 
