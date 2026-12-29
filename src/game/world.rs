@@ -147,8 +147,28 @@ pub struct Squad {
 #[derive(Component)]
 pub struct HQNode;
 
-/// Half-extent of the flat map; the ground is a `2 * MAP_EXTENT` square.
+/// Half-extent of the original flat tactical core (HQ, front line, spawns).
+/// The walkable diorama is the generated terrain (`TerrainData::half_extent`),
+/// which is larger than this core (issue #23).
 pub const MAP_EXTENT: f32 = 40.0;
+
+/// Inset from the terrain edge so units stay on the slab instead of the skirt.
+const WALKABLE_MARGIN: f32 = 2.0;
+
+/// Half-width of the area units may occupy on a terrain of `half_extent`.
+pub fn walkable_limit(half_extent: f32) -> f32 {
+    (half_extent - WALKABLE_MARGIN).max(0.0)
+}
+
+/// Clamp a ground position to the walkable terrain, preserving `y`.
+pub fn clamp_walkable(point: Vec3, half_extent: f32) -> Vec3 {
+    let limit = walkable_limit(half_extent);
+    Vec3::new(
+        point.x.clamp(-limit, limit),
+        point.y,
+        point.z.clamp(-limit, limit),
+    )
+}
 
 /// The front line: a north-south line at this X. NATO territory is west
 /// of it (`x < FRONT_LINE_X`); hostile territory is east of it. Squads

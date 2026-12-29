@@ -7,7 +7,7 @@
 use super::TICK_HZ;
 use super::research::ResearchState;
 use super::terrain::{GroundAnchored, TerrainData};
-use super::world::{Dead, Health, MAP_EXTENT, MapIcon, Squad, UnitKind};
+use super::world::{Dead, Health, MAP_EXTENT, MapIcon, Squad, UnitKind, clamp_walkable};
 use bevy::prelude::*;
 
 /// Enemies per wave: wave 1 = 3, grows by 1 each wave.
@@ -223,6 +223,7 @@ pub fn enemy_ai(
         (Without<Squad>, Without<super::world::Dead>),
     >,
     tactical: Res<super::tactical::TacticalState>,
+    terrain: Res<TerrainData>,
 ) {
     // Fixed timestep: one step of movement per `FixedUpdate` run.
     let dt = 1.0 / TICK_HZ as f32;
@@ -268,8 +269,9 @@ pub fn enemy_ai(
         if best_dist > enemy.attack_range {
             transform.translation.x += dir.x * enemy.move_speed * dt + sep.x * dt;
             transform.translation.z += dir.z * enemy.move_speed * dt + sep.z * dt;
-            transform.translation.x = transform.translation.x.clamp(-MAP_EXTENT, MAP_EXTENT);
-            transform.translation.z = transform.translation.z.clamp(-MAP_EXTENT, MAP_EXTENT);
+            let clamped = clamp_walkable(transform.translation, terrain.half_extent);
+            transform.translation.x = clamped.x;
+            transform.translation.z = clamped.z;
         }
     }
 }
