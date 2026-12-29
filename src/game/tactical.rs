@@ -147,6 +147,8 @@ pub struct RosterEntry {
     pub max_hp: i32,
     pub destination: Option<Vec3>,
     pub position: Vec3,
+    /// Seconds until this unit can fire again.
+    pub attack_timer: f32,
     pub dead: bool,
 }
 
@@ -232,6 +234,7 @@ pub fn update_roster(
             max_hp: h.max_hp,
             destination: s.destination,
             position: t.translation,
+            attack_timer: s.attack_timer,
             dead: dead.is_some() || h.hp <= 0,
         });
     }

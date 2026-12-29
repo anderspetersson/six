@@ -9,8 +9,9 @@
 use bevy::prelude::*;
 
 use super::camera::CameraRig;
-use super::enemy::{Enemy, JAM_RADIUS};
+use super::enemy::{Enemy, JAM_RADIUS, can_engage_enemy};
 use super::player::PlayerState;
+use super::research::ResearchState;
 use super::terrain::TerrainData;
 use super::world::{HQNode, Squad};
 
@@ -160,6 +161,30 @@ fn draw_link(
     gizmos.sphere(Isometry3d::from_translation(mid_pt), node_radius, color);
 }
 
+/// Draw the selected unit's current attack target as a ground-following
+/// line and a pulsing ring around the enemy.
+fn draw_engagement(
+    gizmos: &mut Gizmos,
+    terrain: &TerrainData,
+    from: Vec3,
+    target: Vec3,
+    pulse: f32,
+) {
+    const SEGMENTS: usize = 18;
+    let color = Color::srgb(1.0, 0.43, 0.16);
+    let mut previous = Vec3::ZERO;
+    for i in 0..=SEGMENTS {
+        let t = i as f32 / SEGMENTS as f32;
+        let point = from.lerp(target, t);
+        let point = Vec3::new(point.x, terrain.surface_y(point.x, point.z) + 0.58, point.z);
+        if i > 0 {
+            gizmos.line(previous, point, color);
+        }
+        previous = point;
+    }
+    terrain_ring(gizmos, terrain, target, 2.1 + 0.25 * pulse, color, 0.64);
+}
+
 /// Mark the far end of a selected unit's comms link. HQ nodes use a
 /// diamond and squads use a circle, so the link target is identifiable
 /// without relying on color alone.
@@ -280,6 +305,7 @@ pub fn update_comms_overlay(
     mut gizmos: Gizmos,
     time: Res<Time>,
     player: Res<PlayerState>,
+    research: Res<ResearchState>,
     rig: Res<CameraRig>,
     terrain: Res<TerrainData>,
     assets: Res<OverlayAssets>,
@@ -379,6 +405,45 @@ pub fn update_comms_overlay(
             );
             draw_link(&mut gizmos, &terrain, a, b, q, pulse);
             draw_link_target(&mut gizmos, &terrain, b, false, color_for(q));
+        }
+
+        if let Some(squad) = tactical
+            .squads
+            .iter()
+            .find(|squad| squad.entity == selected)
+        {
+            let other_sensors = tactical.other_sensor_positions(selected);
+            let attack_range = squad.kind.attack_range(&research);
+            let target = tactical
+                .enemies
+                .iter()
+                .filter(|enemy| {
+                    can_engage_enemy(
+                        squad.kind,
+                        squad.position,
+                        enemy.position,
+                        attack_range,
+                        tactical.sensor_contact_range,
+                        &other_sensors,
+                        tactical.link_range,
+                    )
+                    .is_some()
+                })
+                .min_by(|a, b| {
+                    squad
+                        .position
+                        .distance(a.position)
+                        .total_cmp(&squad.position.distance(b.position))
+                });
+            if let Some(target) = target {
+                draw_engagement(
+                    &mut gizmos,
+                    &terrain,
+                    squad.position,
+                    target.position,
+                    pulse,
+                );
+            }
         }
     }
 

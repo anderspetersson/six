@@ -679,6 +679,22 @@ fn draw_unit_rail(
                     .color(TEXT_SECONDARY)
                     .family(FontFamily::Monospace),
                 );
+                if matches!(entry.kind, UnitKind::Mortar | UnitKind::Artillery) {
+                    let (status, color) = if entry.attack_timer > 0.0 {
+                        (
+                            format!("RELOADING {:.1}s", entry.attack_timer),
+                            ACCENT_AMBER,
+                        )
+                    } else {
+                        ("READY TO FIRE".to_owned(), ACCENT_GREEN)
+                    };
+                    ui.label(
+                        RichText::new(status)
+                            .size(9.0)
+                            .color(color)
+                            .family(FontFamily::Monospace),
+                    );
+                }
             });
         });
 }
