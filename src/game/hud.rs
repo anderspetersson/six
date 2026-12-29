@@ -657,6 +657,56 @@ fn draw_unit_rail(
         return;
     };
     let linked = tactical.linked_sensor(entry.entity, entry.position);
+    let mut comms_peers: Vec<(String, f32, Vec3, bool)> = tactical
+        .squads
+        .iter()
+        .filter(|squad| squad.entity != entry.entity)
+        .filter_map(|squad| {
+            let distance = entry.position.distance(squad.position);
+            (distance <= tactical.link_range
+                && !tactical.link_jammed(entry.position, squad.position))
+            .then(|| {
+                (
+                    format!("{} {}", squad.name, squad.id),
+                    distance,
+                    squad.position,
+                    true,
+                )
+            })
+        })
+        .collect();
+    comms_peers.extend(
+        tactical
+            .hq_positions
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, pos)| {
+                let distance = entry.position.distance(*pos);
+                (distance <= tactical.link_range && !tactical.link_jammed(entry.position, *pos))
+                    .then(|| (format!("HQ {}", idx + 1), distance, *pos, false))
+            }),
+    );
+    comms_peers.sort_by(|a, b| a.1.total_cmp(&b.1));
+
+    let sensed_contacts = tactical
+        .enemies
+        .iter()
+        .filter(|enemy| entry.position.distance(enemy.position) <= tactical.sensor_contact_range)
+        .count();
+    let jammed_peer_in_range = tactical
+        .squads
+        .iter()
+        .filter(|squad| squad.entity != entry.entity)
+        .any(|squad| {
+            entry.position.distance(squad.position) <= tactical.link_range
+                && tactical.link_jammed(entry.position, squad.position)
+        })
+        || tactical.hq_positions.iter().any(|pos| {
+            entry.position.distance(*pos) <= tactical.link_range
+                && tactical.link_jammed(entry.position, *pos)
+        });
+    let device_researched = research.comms[..5].iter().any(|level| *level > 0);
+    let voice_device = voice_comms_device(research);
     egui::Area::new(egui::Id::new("selected_unit_detail"))
         .anchor(Align2::LEFT_TOP, [280.0, 54.0])
         .order(egui::Order::Middle)
@@ -700,6 +750,88 @@ fn draw_unit_rail(
                     .color(TEXT_SECONDARY)
                     .family(FontFamily::Monospace),
                 );
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new("COMMUNICATIONS")
+                        .size(9.0)
+                        .strong()
+                        .color(TEXT_SECONDARY)
+                        .family(FontFamily::Monospace),
+                );
+                if comms_peers.is_empty() {
+                    let no_link_status = if jammed_peer_in_range {
+                        "NO LINK · EW JAMMED"
+                    } else {
+                        "NO LINK · OUT OF RANGE"
+                    };
+                    ui.label(
+                        RichText::new(no_link_status)
+                            .size(8.5)
+                            .color(ACCENT_AMBER)
+                            .family(FontFamily::Monospace),
+                    );
+                } else {
+                    egui::ScrollArea::vertical()
+                        .max_height(76.0)
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            for (peer_name, _, peer_position, is_squad) in &comms_peers {
+                                ui.label(
+                                    RichText::new(format!("{peer_name} · {voice_device} · VOICE"))
+                                        .size(8.5)
+                                        .color(ACCENT_GREEN)
+                                        .family(FontFamily::Monospace),
+                                );
+                                let digital_fires_active = *is_squad
+                                    && research.services >= 4
+                                    && tactical.enemies.iter().any(|enemy| {
+                                        super::enemy::can_engage_enemy(
+                                            entry.kind,
+                                            entry.position,
+                                            enemy.position,
+                                            entry.kind.attack_range(research),
+                                            tactical.sensor_contact_range,
+                                            &[*peer_position],
+                                            tactical.link_range,
+                                        ) == Some(true)
+                                    });
+                                if digital_fires_active {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "  {peer_name} · {} · DIGITAL FIRES",
+                                            digital_fires_comms_device(research)
+                                        ))
+                                        .size(8.0)
+                                        .color(ACCENT_CYAN)
+                                        .family(FontFamily::Monospace),
+                                    );
+                                }
+                            }
+                        });
+                }
+                if sensed_contacts > 0 {
+                    let contact_status = if comms_peers.is_empty() {
+                        if jammed_peer_in_range {
+                            "LOCAL CONTACT · EW JAMMED"
+                        } else if !device_researched {
+                            "LOCAL CONTACT · NO COMMS DEVICE"
+                        } else {
+                            "LOCAL CONTACT · OUT OF RANGE"
+                        }
+                    } else {
+                        "LOCAL CONTACT · LINK AVAILABLE"
+                    };
+                    ui.label(
+                        RichText::new(format!("{} · {contact_status}", sensed_contacts))
+                            .size(8.0)
+                            .color(if comms_peers.is_empty() {
+                                ACCENT_AMBER
+                            } else {
+                                ACCENT_GREEN
+                            })
+                            .family(FontFamily::Monospace),
+                    );
+                }
                 if matches!(entry.kind, UnitKind::Mortar | UnitKind::Artillery) {
                     let (status, color) = if entry.firing {
                         ("FIRING".to_owned(), ACCENT_ORANGE)
@@ -720,6 +852,46 @@ fn draw_unit_rail(
                 }
             });
         });
+}
+
+/// Pick the preferred voice radio from globally researched equipment. The
+/// simulation currently models one aggregate comms link, so the HUD uses a
+/// deterministic channel choice and favors researched anti-jam capability.
+/// VHF is the baseline handset.
+fn voice_comms_device(research: &ResearchState) -> &'static str {
+    if research.jam_immune() {
+        if research.level(research::HF) >= 2 {
+            "HF"
+        } else if research.level(research::VHF) >= 3 {
+            "VHF"
+        } else {
+            "UHF"
+        }
+    } else if research.level(research::HF) >= 1 {
+        "HF"
+    } else if research.level(research::VHF) >= 2 {
+        "VHF"
+    } else if research.level(research::UHF) >= 2 {
+        "UHF"
+    } else if research.level(research::VHF) > 0 {
+        "VHF"
+    } else if research.level(research::UHF) > 0 {
+        "UHF"
+    } else if research.level(research::SATCOM) > 0 {
+        "SATCOM"
+    } else {
+        "VHF"
+    }
+}
+
+/// Digital Fires prefers LTE when available; otherwise it uses the
+/// battalion's voice radio for the shared target report.
+fn digital_fires_comms_device(research: &ResearchState) -> &'static str {
+    if research.level(research::LTE) > 0 {
+        "LTE"
+    } else {
+        voice_comms_device(research)
+    }
 }
 
 #[derive(Clone, Copy)]
