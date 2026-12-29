@@ -9,6 +9,7 @@
 //! picture). Detection is pure: an enemy is reported iff some live squad
 //! is within `ResearchState::sensor_range` of it.
 
+use super::terrain::TerrainData;
 use bevy::prelude::*;
 
 /// Whether the SIGINT view is pulled up. Toggled by `V` or the HUD button.
@@ -96,14 +97,34 @@ pub fn toggle_sigint_view(keyboard: Res<ButtonInput<KeyCode>>, mut state: ResMut
     }
 }
 
-fn draw_fan_line(gizmos: &mut Gizmos, a: Vec3, b: Vec3, color: Color, pulse: f32) {
-    let lift = Vec3::Y * 0.25;
-    let start = a + lift;
-    let end = b + lift;
-    let mid = (start + end) * 0.5;
-    gizmos.line(start, end, color);
+fn draw_fan_line(
+    gizmos: &mut Gizmos,
+    terrain: &TerrainData,
+    a: Vec3,
+    b: Vec3,
+    color: Color,
+    pulse: f32,
+) {
+    const SEGMENTS: usize = 8;
+    let arc_height = (a.distance(b) * 0.14).clamp(1.2, 4.0);
+    let mut prev = Vec3::ZERO;
+    let mut mid_pt = Vec3::ZERO;
+    for i in 0..=SEGMENTS {
+        let t = i as f32 / SEGMENTS as f32;
+        let p = a.lerp(b, t);
+        let arc = 4.0 * t * (1.0 - t) * arc_height;
+        let y = p.y.max(terrain.surface_y(p.x, p.z) + 0.55) + arc;
+        let pt = Vec3::new(p.x, y, p.z);
+        if i > 0 {
+            gizmos.line(prev, pt, color);
+        }
+        if i == SEGMENTS / 2 {
+            mid_pt = pt;
+        }
+        prev = pt;
+    }
     gizmos.sphere(
-        Isometry3d::from_translation(mid + Vec3::Y * 0.3),
+        Isometry3d::from_translation(mid_pt),
         0.35 + 0.1 * pulse,
         color,
     );
@@ -127,6 +148,7 @@ pub fn update_sigint_overlay(
     time: Res<Time>,
     state: Res<SigintState>,
     tactical: Res<super::tactical::TacticalState>,
+    terrain: Res<TerrainData>,
 ) {
     if !state.open {
         return;
@@ -149,6 +171,7 @@ pub fn update_sigint_overlay(
             if squad_pos.distance(*enemy_pos) <= sensor_range {
                 draw_fan_line(
                     &mut gizmos,
+                    &terrain,
                     *squad_pos,
                     *enemy_pos,
                     emitter_color(*is_jammer),
@@ -162,8 +185,9 @@ pub fn update_sigint_overlay(
             .iter()
             .any(|sp| sp.distance(*enemy_pos) <= sensor_range)
         {
+            let ring_y = terrain.surface_y(enemy_pos.x, enemy_pos.z) + 0.25;
             let ring_iso = Isometry3d::new(
-                *enemy_pos + Vec3::Y * 0.25,
+                Vec3::new(enemy_pos.x, ring_y, enemy_pos.z),
                 Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2),
             );
             gizmos.circle(ring_iso, 1.6, emitter_color(*is_jammer));

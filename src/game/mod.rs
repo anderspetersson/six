@@ -45,6 +45,7 @@ impl Plugin for GamePlugin {
             .init_resource::<sigint::SigintState>()
             .init_resource::<enemy::WaveState>()
             .init_resource::<camera::CameraRig>()
+            .init_resource::<terrain::TerrainConfig>()
             .init_resource::<overlay::OverlayPool>()
             .init_resource::<tactical::TacticalState>()
             .init_resource::<tactical::RosterState>()
@@ -76,23 +77,12 @@ impl Plugin for GamePlugin {
                     .chain()
                     .run_if(in_state(MissionStatus::InProgress)),
             )
-            // Real terrain (issue #9): bevytiles streams height grids
-            // anchored at Warsaw; the WorldConfig is inserted after the
-            // plugin so it overrides the plugin's default anchor.
-            .add_plugins(bevytiles::TerrainPlugin)
-            .insert_resource(terrain::world_config())
-            // Low-camera LOD thresholds (issue #10): the plugin's
-            // defaults never subdivide below the camera's absolute
-            // altitude, so the map would stay at ~6 km tiles.
-            .insert_resource(terrain::streaming_config())
-            // Terrain tiles (issue #11): shaded-relief topographic
-            // texture instead of the plugin's satellite imagery default.
-            .insert_resource(terrain::network_config())
             .add_systems(
                 Startup,
                 (
-                    // Asset sets are built first: every spawn below reads
-                    // them, so the chain guarantees order.
+                    // Asset sets and generated terrain are built first:
+                    // every spawn below reads them, so the chain guarantees order.
+                    terrain::setup_terrain,
                     icons::build_icon_set,
                     effects::build_effect_assets,
                     overlay::build_overlay_assets,
@@ -150,7 +140,12 @@ impl Plugin for GamePlugin {
                     .chain()
                     .in_set(GameSet::Lifecycle),
             )
-            .add_systems(Update, terrain::anchor_to_terrain.in_set(GameSet::Terrain))
+            .add_systems(
+                Update,
+                (terrain::anchor_to_terrain, world::align_map_icons)
+                    .chain()
+                    .in_set(GameSet::Terrain),
+            )
             .add_systems(
                 Update,
                 (overlay::update_comms_overlay, sigint::update_sigint_overlay)
@@ -341,7 +336,7 @@ fn restart_mission(
     mut log: ResMut<EventLog>,
     mut next_state: ResMut<NextState<MissionStatus>>,
     icons: Res<icons::IconSet>,
-    world: Res<bevytiles::config::WorldConfig>,
+    terrain: Res<terrain::TerrainData>,
     squads: Query<Entity, With<world::Squad>>,
     enemies: Query<Entity, With<enemy::Enemy>>,
     effects: Query<Entity, With<effects::Effect>>,
@@ -377,8 +372,8 @@ fn restart_mission(
     for ent in effects.iter() {
         commands.entity(ent).despawn();
     }
-    world::spawn_squads_inner(&mut commands, &icons, &world);
-    enemy::spawn_wave(&mut commands, &icons, &world, 1);
+    world::spawn_squads_inner(&mut commands, &icons, &terrain);
+    enemy::spawn_wave(&mut commands, &icons, &terrain, 1);
 }
 
 /// Evaluate win/lose conditions once per `Update`, gated on

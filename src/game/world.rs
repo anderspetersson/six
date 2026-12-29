@@ -1,20 +1,16 @@
-//! The NATO eastern-flank map (issue #3): a stylized eastern NATO frontier.
-//! The ground itself is real terrain streamed by `bevytiles`, anchored
-//! at Warsaw (issue #9, see `terrain`); this module places the front
-//! line and HQ (as an icon, issue #12) on it. Named places come from
-//! the streamed background map itself — there are no `MapFeature`
-//! markers. Positions stay in metres relative to the anchor and are
-//! shifted into user space at spawn.
-//! NATO territory lies west of the front line, hostile forces east of it.
-//! Orientation: east is +X, north is -Z (camera sits south, +Z, looking
-//! north). The ground is split at the front line: sage NATO ground west,
-//! darker hostile ground east, with the Baltic Sea in the north-west,
-//! the Vistula river running north-south, and named Polish cities and
-//! forward positions west of the line. Enemy waves enter from the east.
-//! Palette per GDD §5: sage ground, sand/khaki/slate blocks, olive counters.
+//! Tactical eastern-flank map (issue #3): places the front line and HQ
+//! (as an APP-6(E) symbol, issue #12) on the procedurally generated 3D
+//! isometric terrain diorama (`terrain` module, issues #21 and #22).
+//! NATO territory lies west of `FRONT_LINE_X`, hostile forces east of it.
+//! Orientation: east is +X, north is -Z; enemy waves enter from the east.
 
-use super::terrain::{GroundAnchored, shift};
+use super::terrain::GroundAnchored;
 use bevy::prelude::*;
+
+/// Marker for flat APP-6(E) tactical symbols that orient to face the
+/// orthographic isometric camera while staying anchored to the terrain.
+#[derive(Component)]
+pub struct MapIcon;
 
 /// Friendly unit role (issue #13).
 /// Only `Infantry` carries sensors; `Mortar` and `Artillery` are
@@ -172,77 +168,84 @@ pub fn enemy_side(x: f32) -> bool {
     x > FRONT_LINE_X
 }
 
-pub fn setup_lighting(mut ambient: ResMut<bevy::light::GlobalAmbientLight>) {
-    ambient.brightness = 120.0;
-    ambient.color = Color::srgb(0.85, 0.88, 0.92);
+pub fn setup_lighting(
+    mut commands: Commands,
+    mut ambient: ResMut<bevy::light::GlobalAmbientLight>,
+) {
+    // Deep slate diorama backdrop so the sunlit snow terrain slab pops crisply.
+    commands.insert_resource(ClearColor(Color::srgb(0.09, 0.12, 0.17)));
+    // Cool Nordic sky fill keeps shadowed facets a crisp ice-blue rather than black.
+    ambient.brightness = 280.0;
+    ambient.color = Color::srgb(0.76, 0.85, 0.96);
 }
 
 pub fn spawn_sun(mut commands: Commands) {
     commands.spawn((
         Name::new("Sun"),
         DirectionalLight {
-            illuminance: 1_200.0,
+            color: Color::srgb(1.0, 0.97, 0.91),
+            illuminance: 4_800.0,
             contact_shadows_enabled: true,
             ..default()
         },
-        Transform::from_xyz(40.0, 60.0, 25.0).looking_at(Vec3::ZERO, Vec3::Y),
+        Transform::from_xyz(72.0, 96.0, 38.0).looking_at(Vec3::ZERO, Vec3::Y),
     ));
 }
 
-/// The front line and HQ on the west — the eastern-flank map
-/// (issue #3). The ground itself is streamed real terrain (bevytiles,
-/// anchored at Warsaw); the NATO/hostile split is read from the front
-/// line, not from ground planes. Named places come from the streamed
-/// background map, so there are no `MapFeature` markers (issue #12).
+/// Spawn the terrain-hugging front line and HQ icon on the generated map.
 pub fn spawn_map(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     icons: Res<super::icons::IconSet>,
-    world: Res<bevytiles::config::WorldConfig>,
+    terrain: Res<super::terrain::TerrainData>,
 ) {
-    // Shared unit cube; places scale it (GDD §5: extruded geometry, no textures).
     let unit = meshes.add(Cuboid::new(1.0, 1.0, 1.0));
 
-    // The front line itself: an amber line running north-south, with posts.
+    // The front line itself: an amber terrain-hugging ribbon with posts.
     let front_color = Color::srgb(0.95, 0.75, 0.35);
+    let front_mat = materials.add(StandardMaterial {
+        base_color: Color::WHITE,
+        emissive: LinearRgba::from(front_color) * 1.1,
+        perceptual_roughness: 0.4,
+        ..default()
+    });
+    let post_mat = materials.add(StandardMaterial {
+        base_color: front_color,
+        emissive: front_color.into(),
+        perceptual_roughness: 0.4,
+        ..default()
+    });
+
     commands.spawn((
-        GroundAnchored { offset: 0.1 },
         Name::new("Front line"),
-        Transform::from_translation(shift(&world, Vec3::new(FRONT_LINE_X, 0.1, 0.0)))
-            .with_scale(Vec3::new(0.8, 0.2, MAP_EXTENT * 2.0)),
-        Mesh3d(unit.clone()),
-        MeshMaterial3d(materials.add(StandardMaterial {
-            base_color: front_color,
-            emissive: front_color.into(),
-            perceptual_roughness: 0.4,
-            ..default()
-        })),
+        Mesh3d(meshes.add(super::terrain::mesh::build_front_line_mesh(
+            &terrain,
+            FRONT_LINE_X,
+            MAP_EXTENT,
+        ))),
+        MeshMaterial3d(front_mat),
+        Transform::IDENTITY,
     ));
     for z in [-30.0, -10.0, 10.0, 30.0] {
         commands.spawn((
-            GroundAnchored { offset: 0.6 },
+            GroundAnchored { offset: 0.75 },
             Name::new("Front-line post"),
-            Transform::from_translation(shift(&world, Vec3::new(FRONT_LINE_X, 0.6, z)))
-                .with_scale(Vec3::new(0.6, 1.2, 0.6)),
+            Transform::from_xyz(FRONT_LINE_X, terrain.surface_y(FRONT_LINE_X, z) + 0.75, z)
+                .with_scale(Vec3::new(0.55, 1.5, 0.55)),
             Mesh3d(unit.clone()),
-            MeshMaterial3d(materials.add(StandardMaterial {
-                base_color: front_color,
-                emissive: front_color.into(),
-                perceptual_roughness: 0.4,
-                ..default()
-            })),
+            MeshMaterial3d(post_mat.clone()),
         ));
     }
 
-    // HQ on the west (NATO) side — the hub the overlay links to, as a
-    // flat APP-6(E) Signal Battalion HQ symbol (issues #12, #14).
+    // HQ on the west (NATO) side — flat APP-6(E) Signal Battalion HQ symbol.
+    let hq_y = terrain.surface_y(HQ_POS.x, HQ_POS.z) + 1.15;
     commands.spawn((
-        GroundAnchored { offset: 0.2 },
+        GroundAnchored { offset: 1.15 },
+        MapIcon,
         HQNode,
         Name::new("HQ (west)"),
-        Transform::from_translation(shift(&world, Vec3::new(HQ_POS.x, 0.0, HQ_POS.z)))
-            .with_scale(Vec3::new(7.0, 1.0, 7.0)),
+        Transform::from_xyz(HQ_POS.x, hq_y, HQ_POS.z).with_scale(Vec3::new(6.8, 1.0, 6.8)),
         Mesh3d(icons.plane.clone()),
         MeshMaterial3d(icons.hq.clone()),
     ));
@@ -289,21 +292,23 @@ pub const SQUAD_STARTS: [(u32, &str, UnitKind, Vec3); 5] = [
 pub fn spawn_squads(
     mut commands: Commands,
     icons: Res<super::icons::IconSet>,
-    world: Res<bevytiles::config::WorldConfig>,
+    terrain: Res<super::terrain::TerrainData>,
 ) {
-    spawn_squads_inner(&mut commands, &icons, &world);
+    spawn_squads_inner(&mut commands, &icons, &terrain);
 }
 
 /// Reference-based version so `restart_mission` can respawn friendly units.
 pub fn spawn_squads_inner(
     commands: &mut Commands,
     icons: &super::icons::IconSet,
-    world: &bevytiles::config::WorldConfig,
+    terrain: &super::terrain::TerrainData,
 ) {
     for (id, name, kind, pos) in SQUAD_STARTS {
         let hp = kind.max_hp();
+        let y = terrain.surface_y(pos.x, pos.z) + 1.15;
         let base = (
-            GroundAnchored { offset: 0.2 },
+            GroundAnchored { offset: 1.15 },
+            MapIcon,
             Squad {
                 id,
                 name,
@@ -314,7 +319,7 @@ pub fn spawn_squads_inner(
             Health { hp, max_hp: hp },
             Faction::Friendly,
             Name::new(name),
-            Transform::from_translation(shift(world, pos)).with_scale(kind.icon_scale()),
+            Transform::from_xyz(pos.x, y, pos.z).with_scale(kind.icon_scale()),
             Mesh3d(icons.plane.clone()),
             MeshMaterial3d(icons.unit_for(kind, id)),
         );
@@ -323,6 +328,21 @@ pub fn spawn_squads_inner(
         } else {
             commands.spawn(base);
         }
+    }
+}
+
+/// Orient all `MapIcon` planes cleanly toward the orthographic isometric camera
+/// so APP-6(E) frames stay upright and crisp from any yaw angle.
+pub fn align_map_icons(
+    cameras: Query<&Transform, (With<Camera3d>, Without<MapIcon>)>,
+    mut icons: Query<&mut Transform, With<MapIcon>>,
+) {
+    let Ok(cam_tf) = cameras.single() else {
+        return;
+    };
+    let facing = cam_tf.rotation * Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
+    for mut tf in icons.iter_mut() {
+        tf.rotation = facing;
     }
 }
 

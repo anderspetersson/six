@@ -8,8 +8,10 @@
 
 use bevy::prelude::*;
 
+use super::camera::CameraRig;
 use super::enemy::{Enemy, JAM_RADIUS};
 use super::player::PlayerState;
+use super::terrain::TerrainData;
 use super::world::{HQNode, Squad};
 
 /// Shared meshes and materials for pooled overlay quads/bars.
@@ -98,53 +100,101 @@ fn color_for(q: LinkQuality) -> Color {
     }
 }
 
-fn flat_ring_isometry(pos: Vec3) -> Isometry3d {
-    Isometry3d::new(pos, Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2))
+fn terrain_ring(
+    gizmos: &mut Gizmos,
+    terrain: &TerrainData,
+    center: Vec3,
+    radius: f32,
+    color: Color,
+    lift: f32,
+) {
+    const SEGMENTS: usize = 36;
+    let mut prev = Vec3::ZERO;
+    for i in 0..=SEGMENTS {
+        let a = i as f32 / SEGMENTS as f32 * std::f32::consts::TAU;
+        let x = center.x + a.cos() * radius;
+        let z = center.z + a.sin() * radius;
+        let pt = Vec3::new(x, terrain.surface_y(x, z) + lift, z);
+        if i > 0 {
+            gizmos.line(prev, pt, color);
+        }
+        prev = pt;
+    }
 }
 
-fn draw_link(gizmos: &mut Gizmos, a: Vec3, b: Vec3, quality: LinkQuality, pulse: f32) {
+fn draw_link(
+    gizmos: &mut Gizmos,
+    terrain: &TerrainData,
+    a: Vec3,
+    b: Vec3,
+    quality: LinkQuality,
+    pulse: f32,
+) {
+    const SEGMENTS: usize = 10;
     let color = color_for(quality);
-    let lift = Vec3::Y * 0.25;
-    let start = a + lift;
-    let end = b + lift;
-    let mid = (start + end) * 0.5;
-    gizmos.line(start, end, color);
+    let lift = 0.55;
+    let dist = a.distance(b);
+    let arc_height = (dist * 0.12).clamp(1.2, 4.5);
+
+    let mut prev = Vec3::ZERO;
+    let mut mid_pt = Vec3::ZERO;
+    for i in 0..=SEGMENTS {
+        let t = i as f32 / SEGMENTS as f32;
+        let p = a.lerp(b, t);
+        let arc = 4.0 * t * (1.0 - t) * arc_height;
+        let y = p.y.max(terrain.surface_y(p.x, p.z) + lift) + arc;
+        let pt = Vec3::new(p.x, y, p.z);
+        if i > 0 {
+            gizmos.line(prev, pt, color);
+        }
+        if i == SEGMENTS / 2 {
+            mid_pt = pt;
+        }
+        prev = pt;
+    }
     let node_radius = if quality == LinkQuality::OutOfRange {
         0.22 + 0.06 * pulse
     } else {
         0.35 + 0.1 * pulse
     };
-    gizmos.sphere(
-        Isometry3d::from_translation(mid + Vec3::Y * 0.3),
-        node_radius,
-        color,
-    );
+    gizmos.sphere(Isometry3d::from_translation(mid_pt), node_radius, color);
 }
 
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+type PooledOverlayQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static mut Transform,
+        &'static mut Visibility,
+        &'static mut MeshMaterial3d<StandardMaterial>,
+    ),
+    (Without<Squad>, Without<Enemy>, Without<HQNode>),
+>;
+
+#[allow(clippy::too_many_arguments)]
 fn sync_health_bar(
     commands: &mut Commands,
     assets: &OverlayAssets,
     pool: &mut OverlayPool,
-    bars: &mut Query<
-        (
-            &mut Transform,
-            &mut Visibility,
-            &mut MeshMaterial3d<StandardMaterial>,
-        ),
-        (Without<Squad>, Without<Enemy>, Without<HQNode>),
-    >,
+    bars: &mut PooledOverlayQuery,
     index: usize,
     pos: Vec3,
+    yaw: f32,
     hp: i32,
     max_hp: i32,
     good: bool,
 ) {
     let frac = (hp as f32 / max_hp.max(1) as f32).clamp(0.0, 1.0);
-    let y = pos.y + 1.9;
-    let bg_tf = Transform::from_xyz(pos.x, y, pos.z).with_scale(Vec3::new(2.5, 0.10, 0.34));
-    let fill_tf = Transform::from_xyz(pos.x - 1.2 + 1.2 * frac, y + 0.02, pos.z)
-        .with_scale(Vec3::new(2.4 * frac, 0.10, 0.24));
+    let y = pos.y + 2.55;
+    let rot = Quat::from_rotation_y(yaw);
+    let right = rot * Vec3::X;
+    let bg_tf = Transform::from_xyz(pos.x, y, pos.z)
+        .with_rotation(rot)
+        .with_scale(Vec3::new(2.5, 0.18, 0.24));
+    let fill_offset = right * (-1.2 + 1.2 * frac);
+    let fill_tf = Transform::from_translation(Vec3::new(pos.x, y + 0.02, pos.z) + fill_offset)
+        .with_rotation(rot)
+        .with_scale(Vec3::new(2.4 * frac, 0.18, 0.26));
     let fill_mat = if !good || frac < 0.35 {
         assets.hp_red.clone()
     } else if frac < 0.7 {
@@ -198,20 +248,11 @@ pub fn update_comms_overlay(
     mut gizmos: Gizmos,
     time: Res<Time>,
     player: Res<PlayerState>,
+    rig: Res<CameraRig>,
+    terrain: Res<TerrainData>,
     assets: Res<OverlayAssets>,
     mut pool: ResMut<OverlayPool>,
-    mut pooled: Query<
-        (
-            &mut Transform,
-            &mut Visibility,
-            &mut MeshMaterial3d<StandardMaterial>,
-        ),
-        (
-            Without<Squad>,
-            Without<super::enemy::Enemy>,
-            Without<HQNode>,
-        ),
-    >,
+    mut pooled: PooledOverlayQuery,
     tactical: Res<super::tactical::TacticalState>,
 ) {
     let pulse = (time.elapsed_secs() * 4.0).sin() * 0.5 + 0.5;
@@ -230,6 +271,7 @@ pub fn update_comms_overlay(
             &mut pooled,
             bar_idx,
             snap.position,
+            rig.yaw,
             snap.hp,
             snap.max_hp,
             true,
@@ -237,22 +279,32 @@ pub fn update_comms_overlay(
         bar_idx += 1;
 
         if player.selected == Some(snap.entity) {
+            let icon_rot = Quat::from_rotation_y(rig.yaw)
+                * Quat::from_rotation_x(
+                    std::f32::consts::FRAC_PI_2 - super::camera::ISOMETRIC_PITCH_RAD,
+                );
             selected_bg_tf = Some(
-                Transform::from_translation(snap.position - Vec3::Y * 0.02)
-                    .with_scale(snap.kind.icon_scale() * 1.14),
+                Transform::from_translation(snap.position)
+                    .with_rotation(icon_rot)
+                    .with_scale(snap.kind.icon_scale() * 1.16),
             );
-            let ring_radius = snap.kind.icon_scale().x * 0.62 * (1.0 + 0.05 * pulse);
-            gizmos.circle(
-                flat_ring_isometry(snap.position + Vec3::Y * 0.04),
+            let ring_radius = snap.kind.icon_scale().x * 0.56 * (1.0 + 0.05 * pulse);
+            terrain_ring(
+                &mut gizmos,
+                &terrain,
+                snap.position,
                 ring_radius,
                 Color::srgb(0.22, 0.74, 0.97),
+                0.22,
             );
             if let Some(dest) = snap.destination {
-                // `dest` already carries the terrain height (see player::handle_input).
-                gizmos.circle(
-                    flat_ring_isometry(dest + Vec3::Y * 0.2),
-                    0.8 + 0.2 * pulse,
+                terrain_ring(
+                    &mut gizmos,
+                    &terrain,
+                    dest,
+                    0.85 + 0.2 * pulse,
                     Color::srgb(0.35, 0.9, 0.95),
+                    0.26,
                 );
             }
         }
@@ -276,7 +328,7 @@ pub fn update_comms_overlay(
                 link_range,
                 jammed_at((a + b) * 0.5) || jammed_at(a) || jammed_at(b),
             );
-            draw_link(&mut gizmos, a, b, q, pulse);
+            draw_link(&mut gizmos, &terrain, a, b, q, pulse);
         }
     }
 
@@ -288,6 +340,7 @@ pub fn update_comms_overlay(
             &mut pooled,
             bar_idx,
             snap.position,
+            rig.yaw,
             snap.hp,
             snap.max_hp,
             false,
@@ -295,10 +348,13 @@ pub fn update_comms_overlay(
         bar_idx += 1;
 
         if snap.ew {
-            gizmos.circle(
-                flat_ring_isometry(snap.position + Vec3::Y * 0.15),
+            terrain_ring(
+                &mut gizmos,
+                &terrain,
+                snap.position,
                 JAM_RADIUS * (1.0 + 0.05 * pulse),
-                Color::srgb(0.55, 0.12, 0.14),
+                Color::srgb(0.65, 0.16, 0.18),
+                0.28,
             );
         }
     }

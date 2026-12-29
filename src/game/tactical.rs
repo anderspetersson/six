@@ -221,25 +221,29 @@ mod tests {
 
     #[test]
     fn jammed_uses_jammer_positions() {
-        let mut state = TacticalState::default();
-        state.jammer_positions = vec![Vec3::new(10.0, 0.0, 0.0)];
+        let state = TacticalState {
+            jammer_positions: vec![Vec3::new(10.0, 0.0, 0.0)],
+            ..Default::default()
+        };
         assert!(state.jammed(Vec3::new(15.0, 0.0, 0.0))); // 5 <= JAM_RADIUS
         assert!(!state.jammed(Vec3::new(30.0, 0.0, 0.0))); // 20 > JAM_RADIUS
     }
 
     #[test]
     fn other_sensor_positions_excludes_firing_unit() {
-        let mut state = TacticalState::default();
-        state.sensor_positions = vec![
-            (
-                Entity::from_raw_u32(1).expect("test entity"),
-                Vec3::new(0.0, 0.0, 0.0),
-            ),
-            (
-                Entity::from_raw_u32(2).expect("test entity"),
-                Vec3::new(5.0, 0.0, 0.0),
-            ),
-        ];
+        let state = TacticalState {
+            sensor_positions: vec![
+                (
+                    Entity::from_raw_u32(1).expect("test entity"),
+                    Vec3::new(0.0, 0.0, 0.0),
+                ),
+                (
+                    Entity::from_raw_u32(2).expect("test entity"),
+                    Vec3::new(5.0, 0.0, 0.0),
+                ),
+            ],
+            ..Default::default()
+        };
         let others = state.other_sensor_positions(Entity::from_raw_u32(1).expect("test entity"));
         assert_eq!(others.len(), 1);
         assert_eq!(others[0], Vec3::new(5.0, 0.0, 0.0));
@@ -247,12 +251,14 @@ mod tests {
 
     #[test]
     fn linked_uses_link_range() {
-        let mut state = TacticalState::default();
-        state.link_range = 18.0;
-        state.sensor_positions = vec![(
-            Entity::from_raw_u32(1).expect("test entity"),
-            Vec3::new(0.0, 0.0, 0.0),
-        )];
+        let state = TacticalState {
+            link_range: 18.0,
+            sensor_positions: vec![(
+                Entity::from_raw_u32(1).expect("test entity"),
+                Vec3::new(0.0, 0.0, 0.0),
+            )],
+            ..Default::default()
+        };
         assert!(state.linked(Vec3::new(10.0, 0.0, 0.0)));
         assert!(!state.linked(Vec3::new(30.0, 0.0, 0.0)));
     }

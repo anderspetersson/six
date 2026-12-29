@@ -45,6 +45,7 @@ pub fn hud_top_bar(
     wave: Res<WaveState>,
     research: Res<ResearchState>,
     status: Res<State<MissionStatus>>,
+    terrain: Res<super::terrain::TerrainData>,
 ) {
     // The HUD only reads state and writes messages (issue #19): every
     // action — pause, speed, SIGINT/research toggles, purchases, and
@@ -67,6 +68,7 @@ pub fn hud_top_bar(
         &clock,
         &mission,
         &wave,
+        terrain.style.label(),
         &sigint,
         &research,
         &mut restart_writer,
@@ -89,7 +91,6 @@ pub fn hud_side_panel(
     research: Res<ResearchState>,
     tactical: Res<TacticalState>,
     roster: Res<RosterState>,
-    world: Res<bevytiles::config::WorldConfig>,
 ) {
     let Ok(ctx) = contexts.ctx_mut() else {
         return;
@@ -110,7 +111,6 @@ pub fn hud_side_panel(
         &roster,
         &research,
         &log,
-        &world,
         &mut select_writer,
     );
     draw_bottom_bar(&mut ui);
@@ -200,6 +200,7 @@ fn draw_top_bar(
     clock: &SimClock,
     mission: &MissionState,
     wave: &WaveState,
+    map_label: &str,
     sigint: &SigintState,
     research: &ResearchState,
     restart_writer: &mut MessageWriter<RestartMission>,
@@ -272,7 +273,14 @@ fn draw_top_bar(
 
                 theme::toolbar_divider(ui, 24.0);
 
-                // Wave & kills quick readouts.
+                // Map style, wave & kills quick readouts.
+                theme::status_pill(
+                    ui,
+                    map_label,
+                    ACCENT_CYAN,
+                    with_alpha(ACCENT_CYAN, 22),
+                    with_alpha(ACCENT_CYAN, 80),
+                );
                 theme::status_pill(
                     ui,
                     &format!("WAVE {}/{}", wave.wave, FINAL_WAVE),
@@ -425,7 +433,6 @@ fn draw_side_panel(
     roster: &RosterState,
     research: &ResearchState,
     log: &EventLog,
-    world: &bevytiles::config::WorldConfig,
     select_writer: &mut MessageWriter<SelectSquad>,
 ) {
     // Roster comes from `RosterState` (includes `LOST` squads whose
@@ -543,9 +550,7 @@ fn draw_side_panel(
                         } else {
                             tactical.linked(entry.position)
                         };
-                        if draw_unit_card(ui, entry, selected, dead, linked, research, world)
-                            && !dead
-                        {
+                        if draw_unit_card(ui, entry, selected, dead, linked, research) && !dead {
                             select_writer.write(SelectSquad(entry.entity));
                         }
                         ui.add_space(4.0);
@@ -754,7 +759,6 @@ fn draw_unit_card(
     dead: bool,
     linked: bool,
     research: &ResearchState,
-    world: &bevytiles::config::WorldConfig,
 ) -> bool {
     let (role_short, role_color) = match entry.kind {
         UnitKind::Infantry => ("INF", ACCENT_CYAN),
@@ -852,11 +856,7 @@ fn draw_unit_card(
             );
             let (status_text, status_color) = if let Some(dest) = entry.destination {
                 (
-                    format!(
-                        "→ MOVE ({:.0}, {:.0})",
-                        dest.x - world.origin_offset.x,
-                        dest.z - world.origin_offset.z
-                    ),
+                    format!("→ MOVE ({:.0}, {:.0})", dest.x, dest.z),
                     ACCENT_CYAN,
                 )
             } else if !entry.kind.has_sensors() && !linked {

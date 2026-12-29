@@ -6,8 +6,8 @@
 
 use super::TICK_HZ;
 use super::research::ResearchState;
-use super::terrain::{GroundAnchored, shift};
-use super::world::{Dead, Health, MAP_EXTENT, Squad, UnitKind};
+use super::terrain::{GroundAnchored, TerrainData};
+use super::world::{Dead, Health, MAP_EXTENT, MapIcon, Squad, UnitKind};
 use bevy::prelude::*;
 
 /// Enemies per wave: wave 1 = 3, grows by 1 each wave.
@@ -84,15 +84,17 @@ pub const WAVE_COOLDOWN: f32 = 8.0;
 fn spawn_one(
     commands: &mut Commands,
     icons: &super::icons::IconSet,
-    world: &bevytiles::config::WorldConfig,
+    terrain: &TerrainData,
     pos: Vec3,
     wave: u32,
     idx: usize,
     ew: bool,
 ) {
     let hp = wave_hp(wave);
+    let y = terrain.surface_y(pos.x, pos.z) + 1.15;
     let base = (
-        GroundAnchored { offset: 0.2 },
+        GroundAnchored { offset: 1.15 },
+        MapIcon,
         Enemy {
             attack_range: 5.0,
             attack_damage: wave_damage(wave),
@@ -105,7 +107,7 @@ fn spawn_one(
         super::world::Health { hp, max_hp: hp },
         super::world::Faction::Hostile,
         Name::new(format!("Enemy W{} {}", wave, idx + 1)),
-        Transform::from_translation(shift(world, pos)).with_scale(if ew {
+        Transform::from_xyz(pos.x, y, pos.z).with_scale(if ew {
             Vec3::new(4.0, 1.0, 4.0)
         } else {
             Vec3::new(3.8, 1.0, 3.8)
@@ -141,7 +143,7 @@ pub fn enemy_spawn_position(i: usize, n: usize) -> Vec3 {
 pub fn spawn_wave(
     commands: &mut Commands,
     icons: &super::icons::IconSet,
-    world: &bevytiles::config::WorldConfig,
+    terrain: &TerrainData,
     wave: u32,
 ) {
     let n = wave_size(wave);
@@ -150,7 +152,7 @@ pub fn spawn_wave(
         spawn_one(
             commands,
             icons,
-            world,
+            terrain,
             enemy_spawn_position(i, n),
             wave,
             i,
@@ -162,9 +164,9 @@ pub fn spawn_wave(
 pub fn spawn_enemies(
     mut commands: Commands,
     icons: Res<super::icons::IconSet>,
-    world: Res<bevytiles::config::WorldConfig>,
+    terrain: Res<TerrainData>,
 ) {
-    spawn_wave(&mut commands, &icons, &world, 1);
+    spawn_wave(&mut commands, &icons, &terrain, 1);
 }
 
 /// Spawn the next wave after the cooldown, or do nothing. Runs once per
@@ -177,7 +179,7 @@ pub fn manage_waves(
     mut wave: ResMut<WaveState>,
     tactical: Res<super::tactical::TacticalState>,
     icons: Res<super::icons::IconSet>,
-    world: Res<bevytiles::config::WorldConfig>,
+    terrain: Res<TerrainData>,
 ) {
     if wave.phase == WavePhase::Active {
         // Live enemies only: the snapshot already excludes `Dead` units.
@@ -199,7 +201,7 @@ pub fn manage_waves(
     if wave.cooldown <= 0.0 {
         wave.wave += 1;
         wave.phase = WavePhase::Active;
-        spawn_wave(&mut commands, &icons, &world, wave.wave);
+        spawn_wave(&mut commands, &icons, &terrain, wave.wave);
         log.push(format!(
             "⚠ Wave {} incoming from the east ({} enemies{})",
             wave.wave,
@@ -224,7 +226,6 @@ pub fn enemy_ai(
         (Without<Squad>, Without<super::world::Dead>),
     >,
     tactical: Res<super::tactical::TacticalState>,
-    world: Res<bevytiles::config::WorldConfig>,
 ) {
     // Fixed timestep: one step of movement per `FixedUpdate` run.
     let dt = 1.0 / TICK_HZ as f32;
@@ -269,12 +270,8 @@ pub fn enemy_ai(
         if best_dist > enemy.attack_range {
             transform.translation.x += dir.x * enemy.move_speed * dt + sep.x * dt;
             transform.translation.z += dir.z * enemy.move_speed * dt + sep.z * dt;
-            transform.translation.x = (transform.translation.x - world.origin_offset.x)
-                .clamp(-MAP_EXTENT, MAP_EXTENT)
-                + world.origin_offset.x;
-            transform.translation.z = (transform.translation.z - world.origin_offset.z)
-                .clamp(-MAP_EXTENT, MAP_EXTENT)
-                + world.origin_offset.z;
+            transform.translation.x = transform.translation.x.clamp(-MAP_EXTENT, MAP_EXTENT);
+            transform.translation.z = transform.translation.z.clamp(-MAP_EXTENT, MAP_EXTENT);
         }
     }
 }

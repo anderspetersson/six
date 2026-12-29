@@ -4,7 +4,7 @@
 
 use super::TICK_HZ;
 use super::research::ResearchState;
-use super::terrain::{FALLBACK_GROUND_Y, ground_y};
+use super::terrain::TerrainData;
 use super::world::{MAP_EXTENT, Squad};
 use bevy::prelude::*;
 
@@ -36,49 +36,23 @@ pub fn step_toward_xz(from: Vec3, target: Vec3, step: f32) -> Vec3 {
     from + Vec3::new(dx, 0.0, dz) / dist * step
 }
 
-/// Ground point under the cursor, or None if the ray misses the terrain.
-/// Two passes: intersect the fallback plane, then re-intersect at the
-/// terrain height at that XZ (height varies with XZ, so one pass would
-/// be off). The returned point is in user space.
+/// Ground point under the cursor using raymarching + binary refinement
+/// against the generated heightfield/water surface.
 fn ground_point(
     camera: &Camera,
     global: &GlobalTransform,
     cursor: Vec2,
-    grids: &bevytiles::height::HeightGrids,
-    world: &bevytiles::config::WorldConfig,
-    anchor: &bevytiles::config::TerrainAnchor,
+    terrain: &TerrainData,
 ) -> Option<Vec3> {
-    let mut plane_y = FALLBACK_GROUND_Y;
-    for _ in 0..2 {
-        let ray = camera.viewport_to_world(global, cursor).ok()?;
-        let dir: Vec3 = ray.direction.into();
-        if dir.y.abs() < 1e-6 {
-            return None;
-        }
-        let t = (plane_y - ray.origin.y) / dir.y;
-        if t < 0.0 {
-            return None;
-        }
-        let point = ray.origin + dir * t;
-        plane_y = ground_y(grids, world, anchor, point);
-    }
-    // Final pass at the terrain height.
     let ray = camera.viewport_to_world(global, cursor).ok()?;
     let dir: Vec3 = ray.direction.into();
-    if dir.y.abs() < 1e-6 {
-        return None;
-    }
-    let t = (plane_y - ray.origin.y) / dir.y;
-    if t < 0.0 {
-        return None;
-    }
-    Some(ray.origin + dir * t)
+    terrain.raycast(ray.origin, dir, 900.0)
 }
 
-/// Left-click: nearest live squad within 3 units gets selected; otherwise
+/// Left-click: nearest live squad within 3.5 units (XZ) gets selected; otherwise
 /// the selected squad is ordered to the clicked ground point. Esc/right-click
 /// deselects. Runs after transform propagation so the camera ray is current.
-#[allow(clippy::too_many_arguments)] // Bevy system: many system parameters.
+#[allow(clippy::too_many_arguments)]
 pub fn handle_input(
     mut player: ResMut<PlayerState>,
     mut restart_writer: MessageWriter<super::RestartMission>,
@@ -88,9 +62,7 @@ pub fn handle_input(
     keyboard: Res<ButtonInput<KeyCode>>,
     windows: Query<&Window>,
     cameras: Query<(&Camera, &GlobalTransform)>,
-    grids: Res<bevytiles::height::HeightGrids>,
-    world: Res<bevytiles::config::WorldConfig>,
-    anchor: Res<bevytiles::config::TerrainAnchor>,
+    terrain: Res<TerrainData>,
     // `Without<Dead>` excludes dead squads (no `hp > 0` checks);
     // `get_mut` on a dead entity simply returns `Err`, so selection
     // and move orders never apply to dead units.
@@ -126,23 +98,19 @@ pub fn handle_input(
     let Ok((camera, global)) = cameras.single() else {
         return;
     };
-    let Some(point) = ground_point(camera, global, cursor, &grids, &world, &anchor) else {
+    let Some(point) = ground_point(camera, global, cursor, &terrain) else {
         return;
     };
-    // Clamp relative to the anchor (user space), keeping the terrain y.
-    let point = Vec3::new(
-        (point.x - world.origin_offset.x).clamp(-MAP_EXTENT + 2.0, MAP_EXTENT - 2.0)
-            + world.origin_offset.x,
-        point.y,
-        (point.z - world.origin_offset.z).clamp(-MAP_EXTENT + 2.0, MAP_EXTENT - 2.0)
-            + world.origin_offset.z,
-    );
+    let cx = point.x.clamp(-MAP_EXTENT + 2.0, MAP_EXTENT - 2.0);
+    let cz = point.z.clamp(-MAP_EXTENT + 2.0, MAP_EXTENT - 2.0);
+    let point = Vec3::new(cx, terrain.surface_y(cx, cz), cz);
 
-    // Squad click wins over a move order.
+    // Squad click wins over a move order (compare in XZ so elevated icons click cleanly).
+    let click_xz = Vec2::new(point.x, point.z);
     let mut best: Option<(Entity, f32)> = None;
     for (ent, _squad, transform) in squads.iter() {
-        let d = transform.translation.distance(point);
-        if d <= 3.0 && best.is_none_or(|(_, bd)| d < bd) {
+        let d = Vec2::new(transform.translation.x, transform.translation.z).distance(click_xz);
+        if d <= 3.5 && best.is_none_or(|(_, bd)| d < bd) {
             best = Some((ent, d));
         }
     }
