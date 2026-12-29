@@ -30,7 +30,10 @@ blockers (failed checks, ambiguous conflicts, unrelated work).
    - If there are unrelated modifications, list them and ask the user
      before touching them.
 2. Commit pending work with a clear message describing what changed
-   (the user's git identity is already configured). Never rewrite
+   (the user's git identity is already configured). When the changes fix
+   GitHub issue `#N`, the commit subject must start with `Fix #N:` (for
+   example, `Fix #37: clarify issue-closing commit format`) so GitHub closes
+   the issue when the commit lands on the default branch. Never rewrite
    published history.
 
 ## 2. Local verification (required before pushing)
