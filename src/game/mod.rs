@@ -25,7 +25,8 @@ pub struct GamePlugin;
 /// Ordered phases within `Update` so input, mission lifecycle, terrain
 /// anchoring, and overlays run deterministically each frame. The simulation
 /// itself (wave spawning, movement, combat, effects, and the tick counter)
-/// runs in `FixedUpdate` at `TICK_HZ` and is gated by mission and screen
+/// runs in `FixedUpdate` at `TICK_HZ`, with elapsed simulation time scaled by
+/// `TICK_SCALE`, and is gated by mission and screen
 /// state; rendering helpers stay in `Update` so they keep running while
 /// the mission is paused or finished.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
@@ -65,8 +66,8 @@ impl Plugin for GamePlugin {
             .add_message::<SetBudgetSplit>()
             .add_message::<ToggleBudgetPopup>()
             .add_message::<SelectSquad>()
-            // Fixed-step simulation tick: one step per `TICK_HZ` of virtual
-            // time. The screen state gates this chain outside gameplay.
+            // Fixed-step simulation schedule. Systems use `TICK_DELTA_SECONDS`
+            // so game time advances more slowly than wall-clock time.
             .insert_resource(Time::<Fixed>::from_hz(TICK_HZ))
             .add_systems(
                 FixedUpdate,
@@ -214,6 +215,12 @@ pub struct SimClock {
 
 /// Simulation tick rate in Hz.
 pub const TICK_HZ: f64 = 10.0;
+
+/// Fraction of wall-clock time advanced by each fixed simulation tick.
+pub const TICK_SCALE: f32 = 0.2;
+
+/// Scaled simulation time represented by one fixed update, in seconds.
+pub const TICK_DELTA_SECONDS: f32 = TICK_SCALE / TICK_HZ as f32;
 
 /// Mission outcome, tracked as a Bevy `State` so the `FixedUpdate`
 /// simulation chain can be gated with `in_state` and the HUD can read

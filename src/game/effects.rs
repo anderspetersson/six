@@ -2,7 +2,7 @@
 //! tracer lines when a squad fires. Effects age in `FixedUpdate`, so
 //! they freeze when `Time<Virtual>` is paused.
 
-use super::TICK_HZ;
+use super::TICK_DELTA_SECONDS;
 use bevy::prelude::*;
 
 #[derive(Component)]
@@ -103,7 +103,7 @@ pub fn update_effects(
     mut effects: Query<(Entity, &mut Effect, &mut Transform)>,
 ) {
     // Fixed timestep: one age step per `FixedUpdate` run.
-    let dt = 1.0 / TICK_HZ as f32;
+    let dt = TICK_DELTA_SECONDS;
     for (ent, mut effect, mut transform) in effects.iter_mut() {
         effect.age += dt;
         if effect.age >= effect.lifetime {

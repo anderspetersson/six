@@ -4,7 +4,7 @@
 //! field halves the attack damage of any squad inside its radius and paints
 //! overlapping links dark red on the comms overlay.
 
-use super::TICK_HZ;
+use super::TICK_DELTA_SECONDS;
 use super::research::ResearchState;
 use super::terrain::{GroundAnchored, TerrainData};
 use super::world::{Dead, Health, MAP_EXTENT, MapIcon, Squad, UnitKind, clamp_walkable};
@@ -194,7 +194,7 @@ pub fn manage_waves(
         }
         return;
     }
-    wave.cooldown -= (1.0 / TICK_HZ) as f32;
+    wave.cooldown -= TICK_DELTA_SECONDS;
     if wave.cooldown <= 0.0 {
         wave.wave += 1;
         wave.phase = WavePhase::Active;
@@ -226,7 +226,7 @@ pub fn enemy_ai(
     terrain: Res<TerrainData>,
 ) {
     // Fixed timestep: one step of movement per `FixedUpdate` run.
-    let dt = 1.0 / TICK_HZ as f32;
+    let dt = TICK_DELTA_SECONDS;
     let targets: Vec<Vec3> = tactical.squads.iter().map(|s| s.position).collect();
     if targets.is_empty() {
         return;
@@ -391,7 +391,7 @@ pub fn resolve_combat(
     >,
 ) {
     // Fixed timestep: one damage/cooldown tick per `FixedUpdate` run.
-    let dt = 1.0 / TICK_HZ as f32;
+    let dt = TICK_DELTA_SECONDS;
     let link_range = tactical.link_range;
     let spotter_range = tactical.spotter_range;
 

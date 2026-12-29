@@ -2,7 +2,7 @@
 //! Selection uses a camera ray (viewport_to_world) against the y=0 plane,
 //! so clicks land where the player points even at an angle.
 
-use super::TICK_HZ;
+use super::TICK_DELTA_SECONDS;
 use super::research::ResearchState;
 use super::terrain::TerrainData;
 use super::world::{Squad, clamp_walkable};
@@ -135,7 +135,7 @@ pub fn move_squads(
     terrain: Res<TerrainData>,
     mut squads: Query<(Entity, &mut Squad, &mut Transform), Without<super::world::Dead>>,
 ) {
-    let dt = 1.0 / TICK_HZ as f32;
+    let dt = TICK_DELTA_SECONDS;
     for (ent, mut squad, mut transform) in squads.iter_mut() {
         let Some(dest) = squad.destination else {
             continue;

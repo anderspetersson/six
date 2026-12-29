@@ -1,6 +1,6 @@
 //! Automatic income, budget allocation, and unit production.
 
-use super::TICK_HZ;
+use super::TICK_DELTA_SECONDS;
 use super::world::UnitKind;
 use bevy::prelude::*;
 
@@ -60,7 +60,7 @@ impl EconomyState {
 
 /// Add automatic income to the two budget buckets once per simulation tick.
 pub fn tick_income(mut economy: ResMut<EconomyState>) {
-    let income = INCOME_PER_SECOND / TICK_HZ as f32;
+    let income = INCOME_PER_SECOND * TICK_DELTA_SECONDS;
     let production_share = f32::from(economy.production_percent) / 100.0;
     economy.production_funds += income * production_share;
     economy.research_funds += income * (1.0 - production_share);
@@ -78,7 +78,7 @@ pub fn advance_production(
     let Some(order) = economy.pending.as_mut() else {
         return;
     };
-    order.remaining_seconds -= 1.0 / TICK_HZ as f32;
+    order.remaining_seconds -= TICK_DELTA_SECONDS;
     if order.remaining_seconds > 0.0 {
         return;
     }

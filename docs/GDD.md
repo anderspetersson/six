@@ -150,7 +150,7 @@ Research is **global**: buying a node raises the level for the whole battalion a
 - **VHF** — comms range: +4 per level (base 18). Wider range = squads can share sensor contacts farther apart.
 - **LTE** — comms range: **+6 per level**. LTE is a data link, so it widens the same link range that gates sensor sharing more than VHF does. **LTE does not raise squad HP** (issue #6 removed the old HP bonus — HP is fixed at 10).
 - **EW Sensors** — sensor range: **+6 per level** (6 / 12 / 18). The only branch that is not a comms range: it widens the sensor range in which an enemy emitter can be detected by a squad's own sensor (see the SIGINT view below).
-- **UHF** — squad speed: +1.2 per level.
+- **UHF** — squad speed: +0.24 per level (movement runs at one fifth of the original pace).
 - **HF** — jam resistance (Lv2: immune).
 - **Satcom** — attack range +1.2 and damage +1 per level.
 

@@ -183,19 +183,6 @@ pub fn hud_production_panel(
                 for kind in [UnitKind::Infantry, UnitKind::Mortar, UnitKind::Artillery] {
                     production_row(ui, kind, unit_icons, &economy, &mut buy_writer);
                 }
-                if let Some(order) = economy.pending {
-                    theme::status_pill(
-                        ui,
-                        &format!(
-                            "BUILDING {}  ·  {:.1}s",
-                            order.kind.label().to_uppercase(),
-                            order.remaining_seconds.max(0.0)
-                        ),
-                        ACCENT_AMBER,
-                        with_alpha(ACCENT_AMBER, 24),
-                        with_alpha(ACCENT_AMBER, 110),
-                    );
-                }
             });
         });
 }
@@ -690,10 +677,20 @@ fn production_row(
     buy_writer: &mut MessageWriter<BuyUnit>,
 ) {
     let cost = economy::unit_cost(kind);
-    let can_order = economy.pending.is_none() && economy.production_funds >= cost as f32;
-    theme::card_frame(
-        BG_CARD,
-        if can_order {
+    let is_building = economy.pending.is_some_and(|order| order.kind == kind);
+    let can_afford = economy.production_funds >= cost as f32;
+    let card_disabled = !is_building && (economy.pending.is_some() || !can_afford);
+    let price_unaffordable = !is_building && !can_afford;
+    let can_order = economy.pending.is_none() && can_afford;
+    let card = theme::card_frame(
+        if card_disabled {
+            theme::rgba(14, 17, 21, 245)
+        } else {
+            BG_CARD
+        },
+        if card_disabled {
+            with_alpha(BORDER_SUBTLE, 90)
+        } else if can_order {
             with_alpha(ACCENT_GREEN, 120)
         } else {
             BORDER_SUBTLE
@@ -702,40 +699,100 @@ fn production_row(
     .show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
-            ui.add(egui::Image::new((
-                icons.for_unit(kind, 1),
-                Vec2::splat(38.0),
-            )));
+            let icon_tint = if card_disabled {
+                Color32::from_gray(105)
+            } else {
+                Color32::WHITE
+            };
+            ui.add(
+                egui::Image::new((icons.for_unit(kind, 1), Vec2::splat(38.0)))
+                    .tint(icon_tint),
+            );
             ui.vertical(|ui| {
                 ui.label(
                     RichText::new(kind.label().to_uppercase())
                         .size(10.5)
                         .strong()
-                        .color(TEXT_PRIMARY),
+                        .color(if card_disabled {
+                            TEXT_MUTED
+                        } else {
+                            TEXT_PRIMARY
+                        }),
                 );
-                ui.label(
-                    RichText::new(format!("{} HP  ·  ${cost}", kind.max_hp()))
-                        .size(9.0)
-                        .color(TEXT_SECONDARY)
-                        .family(FontFamily::Monospace),
-                );
-                ui.add_enabled_ui(can_order, |ui| {
-                    if theme::action_button(
-                        ui,
-                        "ORDER UNIT",
-                        ACCENT_GREEN,
-                        can_order,
-                        Vec2::new(104.0, 22.0),
-                    )
-                    .clicked()
-                    {
-                        buy_writer.write(BuyUnit(kind));
-                    }
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    ui.label(
+                        RichText::new(format!("{} HP  ·", kind.max_hp()))
+                            .size(9.0)
+                            .color(if card_disabled {
+                                TEXT_MUTED
+                            } else {
+                                TEXT_SECONDARY
+                            })
+                            .family(FontFamily::Monospace),
+                    );
+                    ui.label(
+                        RichText::new(format!("${cost}"))
+                            .size(9.0)
+                            .color(if price_unaffordable {
+                                ACCENT_RED
+                            } else if card_disabled {
+                                TEXT_MUTED
+                            } else {
+                                TEXT_SECONDARY
+                            })
+                            .family(FontFamily::Monospace),
+                    );
                 });
             });
+            if is_building {
+                let remaining = economy.pending.map_or(0.0, |order| order.remaining_seconds);
+                let gap = ui.spacing().item_spacing.x;
+                ui.add_space((ui.available_width() - 22.0 - gap).max(0.0));
+                draw_production_spinner(ui, remaining);
+            }
         });
     });
+    let response = ui.interact(
+        card.response.rect,
+        egui::Id::new(("unit-production-card", kind.label())),
+        egui::Sense::click(),
+    );
+    if response.hovered() && can_order {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if response.clicked() && can_order {
+        buy_writer.write(BuyUnit(kind));
+    }
     ui.add_space(3.0);
+}
+
+fn draw_production_spinner(ui: &mut egui::Ui, remaining_seconds: f32) {
+    let size = 22.0;
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    let center = rect.center();
+    let radius = 8.5;
+    let progress = (1.0 - remaining_seconds / economy::UNIT_BUILD_TIME).clamp(0.0, 1.0);
+
+    ui.painter().circle_stroke(
+        center,
+        radius,
+        Stroke::new(2.5, with_alpha(ACCENT_AMBER, 48)),
+    );
+    if progress <= 0.0 {
+        return;
+    }
+
+    let segments = (progress * 48.0).ceil().max(1.0) as usize;
+    let points: Vec<_> = (0..=segments)
+        .map(|step| {
+            let angle = -std::f32::consts::FRAC_PI_2
+                + std::f32::consts::TAU * progress * step as f32 / segments as f32;
+            center + Vec2::new(angle.cos(), angle.sin()) * radius
+        })
+        .collect();
+    ui.painter()
+        .add(egui::Shape::line(points, Stroke::new(2.5, ACCENT_AMBER)));
 }
 
 fn draw_event_log(ui: &egui::Ui, log: &EventLog) {
@@ -1435,7 +1492,10 @@ fn research_modal(
         stat_chip(
             ui,
             "SPEED",
-            &format!("{:.1}", 6.0 + research.squad_speed_bonus()),
+            &format!(
+                "{:.1}",
+                super::world::UnitKind::Infantry.move_speed(research) * super::TICK_SCALE
+            ),
             ACCENT_GREEN,
         );
         stat_chip(ui, "JAM RES", jam_pct, ACCENT_GREEN);

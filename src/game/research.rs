@@ -58,7 +58,7 @@ pub const EW_SENSORS: usize = 5;
 pub fn branch_effect(branch: usize, _level: u8) -> &'static str {
     match branch {
         VHF => "+4 link range",
-        UHF => "+1.2 squad speed",
+        UHF => "+0.24 squad speed",
         HF => "jam resistance (Lv2: immune)",
         SATCOM => "+1.2 attack range, +1 damage",
         LTE => "+6 comms range (sensor sharing)",
@@ -73,7 +73,7 @@ pub fn service_effect(level: u8) -> &'static str {
         2 => "BFT: blue-force tracking (friendly positions)",
         3 => "Plans: +1 attack range",
         4 => "Digital Fires: +1 damage, faster fire",
-        5 => "Digital ISR: +1 damage, +1 speed",
+        5 => "Digital ISR: +1 damage, +0.2 speed",
         _ => "",
     }
 }
@@ -90,7 +90,7 @@ impl ResearchState {
     pub fn link_range(&self) -> f32 {
         18.0 + 4.0 * f32::from(self.level(VHF)) + 6.0 * f32::from(self.level(LTE))
     }
-    /// Extra squad movement speed (UHF + Digital ISR).
+    /// Nominal squad movement bonus (UHF + Digital ISR), applied through the scaled tick delta.
     pub fn squad_speed_bonus(&self) -> f32 {
         1.2 * f32::from(self.level(UHF)) + if self.services >= 5 { 1.0 } else { 0.0 }
     }
