@@ -21,7 +21,9 @@ pub const SERVICES: [&str; 5] = [
 
 #[derive(Resource, Default)]
 pub struct ResearchState {
+    /// Purchased level per communications branch (0 means unresearched).
     pub comms: [u8; 6],
+    /// Purchased service level (0 means no service research).
     pub services: u8,
     /// Whether the research-tree modal (issue #2) is open. Reset on restart
     /// along with the rest of the state.

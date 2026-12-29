@@ -12,8 +12,8 @@
 
 use bevy::prelude::*;
 use bevy_egui::egui::{
-    self, Align, Align2, Color32, CornerRadius, FontFamily, Frame, Margin, RichText, Sense, Stroke,
-    UiBuilder, Vec2,
+    self, Align, Align2, Color32, CornerRadius, FontFamily, Frame, Margin, Pos2, Rect, RichText,
+    Sense, Stroke, UiBuilder, Vec2,
 };
 use bevy_egui::{EguiContexts, EguiTextureHandle};
 
@@ -32,6 +32,7 @@ use super::{
 };
 
 const TOP_BAR_CONTROL_HEIGHT: f32 = 28.0;
+const RESEARCH_MODAL_CONTENT_MIN_HEIGHT: f32 = 460.0;
 
 #[allow(clippy::too_many_arguments)]
 pub fn hud_top_bar(
@@ -1369,9 +1370,16 @@ fn branch_accent(branch: usize) -> Color32 {
     }
 }
 
-/// The research-tree modal (issue #2): dimmed scrim, 2×3 Communications
-/// cards with segmented level bars, connected Services pipeline, and
-/// live battalion stat chips.
+/// The research-tree modal (issues #2 and #43): connected level nodes for
+/// each communications branch and the sequential Services path.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum ResearchTreeTab {
+    #[default]
+    Comms,
+    Sensors,
+    Services,
+}
+
 fn research_modal(
     ui: &mut egui::Ui,
     research: &ResearchState,
@@ -1380,6 +1388,8 @@ fn research_modal(
     buy_service_writer: &mut MessageWriter<BuyService>,
     research_writer: &mut MessageWriter<ToggleResearchModal>,
 ) {
+    ui.set_min_height(RESEARCH_MODAL_CONTENT_MIN_HEIGHT);
+
     // Header.
     ui.horizontal(|ui| {
         let (bar, _) = ui.allocate_exact_size(Vec2::new(4.0, 26.0), Sense::hover());
@@ -1429,298 +1439,381 @@ fn research_modal(
         });
     });
 
-    ui.add_space(12.0);
-    theme::section_header(
-        ui,
-        "COMMUNICATIONS",
-        ACCENT_CYAN,
-        Some("6 BRANCHES · LV 1–3"),
-    );
-
-    ui.columns_const(|[left, right]| {
-        for i in 0..3 {
-            comms_card(left, research, economy, buy_comms_writer, i);
-        }
-        for i in 3..6 {
-            comms_card(right, research, economy, buy_comms_writer, i);
+    ui.add_space(10.0);
+    let tab_id = egui::Id::new("research-tree-tab");
+    let mut selected_tab = ui
+        .ctx()
+        .data(|data| data.get_temp::<ResearchTreeTab>(tab_id).unwrap_or_default());
+    ui.horizontal(|ui| {
+        for (tab, label, accent) in [
+            (ResearchTreeTab::Comms, "COMMS", ACCENT_CYAN),
+            (ResearchTreeTab::Sensors, "SENSORS", ACCENT_PURPLE),
+            (ResearchTreeTab::Services, "SERVICES", ACCENT_GREEN),
+        ] {
+            if theme::action_button(
+                ui,
+                label,
+                accent,
+                selected_tab == tab,
+                Vec2::new(112.0, 30.0),
+            )
+            .clicked()
+            {
+                selected_tab = tab;
+            }
         }
     });
+    ui.ctx()
+        .data_mut(|data| data.insert_temp(tab_id, selected_tab));
 
     ui.add_space(10.0);
-    theme::section_header(
-        ui,
-        "SERVICES PIPELINE",
-        ACCENT_GREEN,
-        Some("SEQUENTIAL · LV 1–5"),
-    );
-
-    // Connected 5-step horizontal pipeline.
-    let gap = 6.0;
-    let node_w = (ui.available_width() - gap * 4.0) / 5.0;
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = gap;
-        for (idx, name) in research::SERVICES.iter().enumerate() {
-            let level = idx as u8 + 1;
-            let owned = research.services >= level;
-            let is_next = research.services + 1 == level;
-            let (accent, fill, status_label) = if owned {
-                (ACCENT_GREEN, with_alpha(ACCENT_GREEN, 24), "OWNED")
-            } else if is_next {
-                (ACCENT_AMBER, with_alpha(ACCENT_AMBER, 20), "NEXT")
-            } else {
-                (TEXT_MUTED, BG_CARD, "LOCKED")
-            };
-            theme::card_frame(fill, with_alpha(accent, if is_next { 160 } else { 85 })).show(
-                ui,
-                |ui| {
-                    ui.set_width((node_w - 22.0).max(80.0));
-                    ui.set_min_height(64.0);
-                    ui.horizontal(|ui| {
-                        theme::status_pill(
-                            ui,
-                            &format!("LV{level}"),
-                            accent,
-                            with_alpha(accent, 28),
-                            with_alpha(accent, 110),
-                        );
-                        ui.label(
-                            RichText::new(status_label)
-                                .size(9.0)
-                                .strong()
-                                .color(accent)
-                                .family(FontFamily::Monospace),
-                        );
-                    });
-                    ui.add_space(2.0);
-                    ui.label(
-                        RichText::new(*name)
-                            .size(11.5)
-                            .strong()
-                            .color(if owned || is_next {
-                                TEXT_PRIMARY
-                            } else {
-                                TEXT_MUTED
-                            }),
-                    );
-                    ui.label(
-                        RichText::new(research::service_effect(level))
-                            .size(9.5)
-                            .color(TEXT_SECONDARY),
-                    );
-                },
-            );
-        }
-    });
-
-    ui.add_space(8.0);
-    let next = research.services + 1;
-    ui.horizontal(|ui| {
-        if next <= 5 {
-            let cost = research::service_cost(next);
-            let affordable = economy.research_funds >= cost as f32;
-            ui.add_enabled_ui(affordable, |ui| {
-                let label = format!(
-                    "UNLOCK LV{next}: {}  ·  ${cost}",
-                    research::SERVICES[(next - 1) as usize]
-                );
-                if theme::action_button(ui, label, ACCENT_AMBER, affordable, Vec2::new(260.0, 28.0))
-                    .clicked()
-                {
-                    buy_service_writer.write(BuyService);
-                }
-            });
-            if !affordable {
-                ui.label(
-                    RichText::new(format!(
-                        "Need ${:.0} more",
-                        (cost as f32 - economy.research_funds).max(0.0).ceil()
-                    ))
-                    .size(10.5)
-                    .color(TEXT_MUTED)
-                    .family(FontFamily::Monospace),
-                );
-            }
-        } else {
-            theme::status_pill(
-                ui,
-                "ALL SERVICES UNLOCKED",
-                ACCENT_GREEN,
-                with_alpha(ACCENT_GREEN, 28),
-                with_alpha(ACCENT_GREEN, 120),
-            );
-        }
-    });
-
-    ui.add_space(12.0);
-    theme::section_header(ui, "BATTALION TELEMETRY", ACCENT_CYAN, None);
-    let jam_pct = if research.jam_immune() {
-        "100%"
-    } else if research.jam_resistant() {
-        "50%"
-    } else {
-        "0%"
-    };
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        stat_chip(
+    match selected_tab {
+        ResearchTreeTab::Comms => draw_comms_tree(
             ui,
-            "LINK",
-            &format!("{:.0}m", research.link_range()),
+            research,
+            economy,
+            buy_comms_writer,
+            &[
+                research::VHF,
+                research::UHF,
+                research::HF,
+                research::SATCOM,
+                research::LTE,
+            ],
+            "COMMUNICATIONS",
+            "5 BRANCHES · LV 1–3",
             ACCENT_CYAN,
-        );
-        stat_chip(
+        ),
+        ResearchTreeTab::Sensors => draw_comms_tree(
             ui,
-            "SENSOR",
-            &format!("{:.0}m", research.sensor_range()),
+            research,
+            economy,
+            buy_comms_writer,
+            &[research::EW_SENSORS],
+            "EW / SIGINT SENSORS",
+            "SENSOR RANGE · LV 1–3",
             ACCENT_PURPLE,
-        );
-        stat_chip(
-            ui,
-            "ATK RNG",
-            &format!("{:.1}m", research.squad_attack_range()),
-            ACCENT_ORANGE,
-        );
-        stat_chip(
-            ui,
-            "DMG",
-            &format!("{}", research.squad_damage()),
-            ACCENT_AMBER,
-        );
-        stat_chip(
-            ui,
-            "ROF",
-            &format!("{:.1}s", research.attack_cooldown()),
-            TEXT_PRIMARY,
-        );
-        stat_chip(
-            ui,
-            "SPEED",
-            &format!(
-                "{:.1}",
-                super::world::UnitKind::Infantry.move_speed(research) * super::TICK_SCALE
-            ),
-            ACCENT_GREEN,
-        );
-        stat_chip(ui, "JAM RES", jam_pct, ACCENT_GREEN);
-    });
+        ),
+        ResearchTreeTab::Services => draw_services_tree(ui, research, economy, buy_service_writer),
+    }
 }
 
-fn stat_chip(ui: &mut egui::Ui, key: &str, value: &str, color: Color32) {
-    Frame::new()
-        .fill(BG_CARD)
-        .corner_radius(CornerRadius::same(6))
-        .inner_margin(Margin::symmetric(8, 5))
-        .stroke(Stroke::new(1.0, BORDER_SUBTLE))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 5.0;
-                ui.label(
-                    RichText::new(key)
-                        .size(9.5)
-                        .color(TEXT_MUTED)
-                        .family(FontFamily::Monospace),
-                );
-                ui.label(
-                    RichText::new(value)
-                        .size(11.5)
-                        .strong()
-                        .color(color)
-                        .family(FontFamily::Monospace),
-                );
-            });
-        });
-}
-
-/// One Communications card: accent border, name, painted level pips,
-/// effect text, and modern upgrade action button.
-fn comms_card(
+#[allow(clippy::too_many_arguments)]
+fn draw_comms_tree(
     ui: &mut egui::Ui,
     research: &ResearchState,
     economy: &EconomyState,
     buy_comms_writer: &mut MessageWriter<BuyCommsUpgrade>,
-    branch: usize,
+    branches: &[usize],
+    title: &str,
+    right_tag: &str,
+    section_accent: Color32,
 ) {
-    let name = research::COMMS_BRANCHES[branch];
-    let lvl = research.level(branch);
-    let maxed = lvl >= research::COMMS_MAX_LEVEL;
-    let next = lvl + 1;
-    let accent = branch_accent(branch);
-    let cost = if maxed { 0 } else { research::comms_cost(next) };
-    let affordable = !maxed && economy.research_funds >= cost as f32;
+    theme::section_header(ui, title, section_accent, Some(right_tag));
 
-    let border = if maxed {
-        with_alpha(ACCENT_GREEN, 120)
+    let tree_width = ui.available_width();
+    let column_gap = 10.0;
+    let column_width = ((tree_width - column_gap * 4.0) / 5.0).max(48.0);
+    let content_width =
+        column_width * branches.len() as f32 + column_gap * branches.len().saturating_sub(1) as f32;
+    let content_left = ((tree_width - content_width) * 0.5).max(0.0);
+    let tree_height = 230.0;
+    let (tree_rect, _) = ui.allocate_exact_size(Vec2::new(tree_width, tree_height), Sense::hover());
+    let branch_height = 34.0;
+    let level_height = 46.0;
+    let branch_top = tree_rect.top() + 3.0;
+    let branch_rects: Vec<Rect> = (0..branches.len())
+        .map(|column| {
+            Rect::from_min_size(
+                Pos2::new(
+                    tree_rect.left() + content_left + column as f32 * (column_width + column_gap),
+                    branch_top,
+                ),
+                Vec2::new(column_width, branch_height),
+            )
+        })
+        .collect();
+    let level_rects: Vec<[Rect; 3]> = branch_rects
+        .iter()
+        .map(|branch_rect| {
+            std::array::from_fn(|level_index| {
+                Rect::from_min_size(
+                    Pos2::new(
+                        branch_rect.center().x - column_width * 0.44,
+                        branch_rect.bottom() + 10.0 + level_index as f32 * 58.0,
+                    ),
+                    Vec2::new(column_width * 0.88, level_height),
+                )
+            })
+        })
+        .collect();
+
+    let painter = ui.painter();
+    for (column, branch) in branches.iter().copied().enumerate() {
+        let current_level = research.level(branch);
+        let accent = branch_accent(branch);
+        let mut previous = branch_rects[column];
+        for (level_index, node_rect) in level_rects[column].into_iter().enumerate() {
+            let line_color = with_alpha(
+                if current_level > level_index as u8 {
+                    ACCENT_GREEN
+                } else {
+                    accent
+                },
+                125,
+            );
+            painter.line_segment(
+                [previous.center_bottom(), node_rect.center_top()],
+                Stroke::new(1.5, line_color),
+            );
+            previous = node_rect;
+        }
+    }
+
+    for (column, branch) in branches.iter().copied().enumerate() {
+        let accent = branch_accent(branch);
+        paint_branch_root(
+            ui,
+            branch_rects[column],
+            research::COMMS_BRANCHES[branch],
+            accent,
+        );
+        let current_level = research.level(branch);
+        for (level_index, node_rect) in level_rects[column].into_iter().enumerate() {
+            let level = level_index as u8 + 1;
+            let owned = current_level >= level;
+            let is_next = current_level + 1 == level;
+            let cost = research::comms_cost(level);
+            let affordable = is_next && economy.research_funds >= cost as f32;
+            let status = research_node_status(owned, is_next, affordable, cost as f32, economy);
+            if paint_research_node(
+                ui,
+                node_rect,
+                egui::Id::new(("comms-research-node", branch, level)),
+                &format!("LEVEL {level}"),
+                comms_effect_short(branch),
+                &status,
+                accent,
+                owned,
+                affordable,
+            ) && affordable
+            {
+                buy_comms_writer.write(BuyCommsUpgrade(branch));
+            }
+        }
+    }
+}
+
+fn draw_services_tree(
+    ui: &mut egui::Ui,
+    research: &ResearchState,
+    economy: &EconomyState,
+    buy_service_writer: &mut MessageWriter<BuyService>,
+) {
+    theme::section_header(
+        ui,
+        "SERVICES TREE",
+        ACCENT_GREEN,
+        Some("SEQUENTIAL · LV 1–5"),
+    );
+
+    let service_width = ui.available_width();
+    let service_gap = 6.0;
+    let service_node_width = ((service_width - service_gap * 4.0) / 5.0).max(52.0);
+    let service_row_height = 70.0;
+    let (service_row, _) =
+        ui.allocate_exact_size(Vec2::new(service_width, service_row_height), Sense::hover());
+    let service_center_y = service_row.center().y;
+    let service_left = (service_width - (service_node_width * 5.0 + service_gap * 4.0)) * 0.5;
+    let service_rects: [Rect; 5] = std::array::from_fn(|idx| {
+        Rect::from_min_size(
+            Pos2::new(
+                service_row.left() + service_left + idx as f32 * (service_node_width + service_gap),
+                service_row.top() + 2.0,
+            ),
+            Vec2::new(service_node_width, service_row_height - 4.0),
+        )
+    });
+    let painter = ui.painter();
+    for pair in service_rects.windows(2) {
+        painter.line_segment(
+            [
+                Pos2::new(pair[0].right(), service_center_y),
+                Pos2::new(pair[1].left(), service_center_y),
+            ],
+            Stroke::new(1.5, with_alpha(ACCENT_GREEN, 110)),
+        );
+    }
+    for (idx, node_rect) in service_rects.into_iter().enumerate() {
+        let level = idx as u8 + 1;
+        let owned = research.services >= level;
+        let is_next = research.services + 1 == level;
+        let cost = research::service_cost(level);
+        let affordable = is_next && economy.research_funds >= cost as f32;
+        let status = research_node_status(owned, is_next, affordable, cost as f32, economy);
+        if paint_research_node(
+            ui,
+            node_rect,
+            egui::Id::new(("service-research-node", level)),
+            &format!("{level} {}", research::SERVICES[idx]),
+            service_effect_short(level),
+            &status,
+            ACCENT_GREEN,
+            owned,
+            affordable,
+        ) && affordable
+        {
+            buy_service_writer.write(BuyService);
+        }
+    }
+}
+
+fn research_node_status(
+    owned: bool,
+    is_next: bool,
+    affordable: bool,
+    cost: f32,
+    economy: &EconomyState,
+) -> String {
+    if owned {
+        "RESEARCHED".to_owned()
     } else if affordable {
-        with_alpha(accent, 140)
+        format!("RESEARCH · ${cost:.0}")
+    } else if is_next {
+        format!(
+            "NEED ${:.0}",
+            (cost - economy.research_funds).max(0.0).ceil()
+        )
+    } else {
+        "LOCKED".to_owned()
+    }
+}
+
+fn paint_branch_root(ui: &egui::Ui, rect: Rect, name: &str, accent: Color32) {
+    let painter = ui.painter();
+    let clipped = painter.with_clip_rect(rect);
+    let branch_name = name.to_ascii_uppercase();
+    painter.line_segment(
+        [
+            Pos2::new(rect.left() + 3.0, rect.center().y - 7.0),
+            Pos2::new(rect.left() + 3.0, rect.center().y + 7.0),
+        ],
+        Stroke::new(2.5, accent),
+    );
+    clipped.text(
+        Pos2::new(rect.left() + 10.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        branch_name,
+        egui::FontId::new(10.5, FontFamily::Monospace),
+        accent,
+    );
+    painter.line_segment(
+        [
+            Pos2::new(rect.left() + 10.0, rect.bottom() - 2.0),
+            Pos2::new(rect.right() - 3.0, rect.bottom() - 2.0),
+        ],
+        Stroke::new(1.0, with_alpha(accent, 85)),
+    );
+}
+
+fn comms_effect_short(branch: usize) -> &'static str {
+    match branch {
+        research::VHF => "+4 link range",
+        research::UHF => "+0.24 squad speed",
+        research::HF => "jam resistance",
+        research::SATCOM => "+1.2 atk range · +1 dmg",
+        research::LTE => "+6 comms range",
+        research::EW_SENSORS => "+6 sensor range",
+        _ => "",
+    }
+}
+
+/// Paint and interact with a single research level card.
+#[allow(clippy::too_many_arguments)]
+fn paint_research_node(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    id: egui::Id,
+    title: &str,
+    effect: &str,
+    status: &str,
+    accent: Color32,
+    owned: bool,
+    affordable: bool,
+) -> bool {
+    let response = ui.interact(rect, id, Sense::click());
+    let active = affordable && !owned;
+    let color = if owned {
+        ACCENT_GREEN
+    } else if active {
+        accent
+    } else {
+        TEXT_MUTED
+    };
+    let fill = if owned {
+        with_alpha(ACCENT_GREEN, 24)
+    } else if active {
+        with_alpha(accent, 24)
+    } else {
+        BG_CARD
+    };
+    let border = if owned {
+        with_alpha(ACCENT_GREEN, 155)
+    } else if active {
+        with_alpha(accent, 180)
     } else {
         BORDER_SUBTLE
     };
-
-    theme::card_frame(BG_CARD, border).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.horizontal(|ui| {
-            let (stripe, _) = ui.allocate_exact_size(Vec2::new(3.0, 14.0), Sense::hover());
-            ui.painter()
-                .rect_filled(stripe, CornerRadius::same(2), accent);
-            ui.label(RichText::new(name).size(13.0).strong().color(TEXT_PRIMARY));
-            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                ui.label(
-                    RichText::new(format!("LV {lvl}/{}", research::COMMS_MAX_LEVEL))
-                        .size(9.5)
-                        .color(TEXT_MUTED)
-                        .family(FontFamily::Monospace),
-                );
-                theme::level_pips(ui, lvl, research::COMMS_MAX_LEVEL, accent);
-            });
-        });
-
-        ui.add_space(4.0);
-        ui.label(
-            RichText::new(research::branch_effect(
-                branch,
-                if maxed { lvl } else { next },
-            ))
-            .size(11.0)
-            .color(TEXT_SECONDARY),
-        );
-
-        ui.add_space(6.0);
-        if maxed {
-            theme::status_pill(
-                ui,
-                "MAXED",
-                ACCENT_GREEN,
-                with_alpha(ACCENT_GREEN, 28),
-                with_alpha(ACCENT_GREEN, 110),
-            );
+    let painter = ui.painter();
+    painter.rect_filled(rect, CornerRadius::same(6), fill);
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(6),
+        Stroke::new(if active { 1.4 } else { 1.0 }, border),
+        egui::StrokeKind::Inside,
+    );
+    let clipped = painter.with_clip_rect(rect.shrink(5.0));
+    clipped.text(
+        Pos2::new(rect.left() + 7.0, rect.top() + 11.0),
+        Align2::LEFT_CENTER,
+        title,
+        egui::FontId::new(9.0, FontFamily::Monospace),
+        if active || owned {
+            TEXT_PRIMARY
         } else {
-            ui.horizontal(|ui| {
-                ui.add_enabled_ui(affordable, |ui| {
-                    if theme::action_button(
-                        ui,
-                        format!("UPGRADE LV{next}  ·  ${cost}"),
-                        accent,
-                        affordable,
-                        Vec2::new(160.0, 24.0),
-                    )
-                    .clicked()
-                    {
-                        buy_comms_writer.write(BuyCommsUpgrade(branch));
-                    }
-                });
-                if !affordable {
-                    ui.label(
-                        RichText::new(format!(
-                            "-${:.0}",
-                            (cost as f32 - economy.research_funds).max(0.0).ceil()
-                        ))
-                        .size(10.0)
-                        .color(TEXT_MUTED)
-                        .family(FontFamily::Monospace),
-                    );
-                }
-            });
-        }
-    });
-    ui.add_space(6.0);
+            TEXT_SECONDARY
+        },
+    );
+    clipped.text(
+        Pos2::new(rect.left() + 7.0, rect.center().y + 1.0),
+        Align2::LEFT_CENTER,
+        effect,
+        egui::FontId::new(8.5, FontFamily::Proportional),
+        TEXT_SECONDARY,
+    );
+    clipped.text(
+        Pos2::new(rect.left() + 7.0, rect.bottom() - 10.0),
+        Align2::LEFT_CENTER,
+        status,
+        egui::FontId::new(8.0, FontFamily::Monospace),
+        color,
+    );
+
+    if active && response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    response
+        .on_hover_text(format!("{title}\n{effect}\n{status}"))
+        .clicked()
+}
+
+fn service_effect_short(level: u8) -> &'static str {
+    match level {
+        1 => "Voice baseline",
+        2 => "Friendly positions",
+        3 => "+1 attack range",
+        4 => "+1 dmg · faster fire",
+        5 => "+1 dmg · +0.2 speed",
+        _ => "",
+    }
 }
