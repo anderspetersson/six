@@ -619,62 +619,66 @@ fn draw_unit_rail(
                     );
                 }
 
-                let mut selected_entry = None;
                 for entry in &live_entries {
                     let selected = player.selected == Some(entry.entity);
                     if roster_row(ui, entry, selected, icons) {
                         select_writer.write(SelectSquad(entry.entity));
                     }
-                    if selected {
-                        selected_entry = Some(*entry);
-                    }
                 }
+            });
+        });
 
-                if let Some(entry) = selected_entry {
-                    let linked = tactical.linked_sensor(entry.entity, entry.position);
-                    theme::card_frame(BG_CARD, with_alpha(unit_color(entry.kind), 120)).show(
-                        ui,
-                        |ui| {
-                            ui.horizontal(|ui| {
-                                ui.add(egui::Image::new((
-                                    icons.for_unit(entry.kind, entry.id),
-                                    Vec2::splat(34.0),
-                                )));
-                                ui.vertical(|ui| {
-                                    ui.label(
-                                        RichText::new(format!("{} {}", entry.name, entry.id))
-                                            .size(11.0)
-                                            .strong()
-                                            .color(TEXT_PRIMARY),
-                                    );
-                                    ui.label(
-                                        RichText::new(if linked {
-                                            "SENSOR LINK OK"
-                                        } else {
-                                            "SENSOR LOCAL"
-                                        })
-                                        .size(9.0)
-                                        .color(if linked { ACCENT_GREEN } else { ACCENT_AMBER })
-                                        .family(FontFamily::Monospace),
-                                    );
-                                });
-                            });
-                            ui.add_space(3.0);
-                            theme::hp_bar(ui, entry.hp, entry.max_hp, 10.0);
-                            ui.label(
-                                RichText::new(format!(
-                                    "DMG {}  ·  RNG {:.0}  ·  SPD {:.1}",
-                                    entry.kind.damage(research),
-                                    entry.kind.attack_range(research),
-                                    entry.kind.move_speed(research)
-                                ))
-                                .size(9.0)
-                                .color(TEXT_SECONDARY)
-                                .family(FontFamily::Monospace),
-                            );
-                        },
-                    );
-                }
+    let Some(entry) = roster
+        .entries
+        .iter()
+        .find(|entry| !entry.dead && player.selected == Some(entry.entity))
+    else {
+        return;
+    };
+    let linked = tactical.linked_sensor(entry.entity, entry.position);
+    egui::Area::new(egui::Id::new("selected_unit_detail"))
+        .anchor(Align2::LEFT_TOP, [280.0, 54.0])
+        .order(egui::Order::Middle)
+        .show(ui, |ui| {
+            theme::floating_panel_frame(unit_color(entry.kind)).show(ui, |ui| {
+                ui.set_width(232.0);
+                ui.horizontal(|ui| {
+                    ui.add(egui::Image::new((
+                        icons.for_unit(entry.kind, entry.id),
+                        Vec2::splat(34.0),
+                    )));
+                    ui.vertical(|ui| {
+                        ui.label(
+                            RichText::new(format!("{} {}", entry.name, entry.id))
+                                .size(11.0)
+                                .strong()
+                                .color(TEXT_PRIMARY),
+                        );
+                        ui.label(
+                            RichText::new(if linked {
+                                "SENSOR LINK OK"
+                            } else {
+                                "SENSOR LOCAL"
+                            })
+                            .size(9.0)
+                            .color(if linked { ACCENT_GREEN } else { ACCENT_AMBER })
+                            .family(FontFamily::Monospace),
+                        );
+                    });
+                });
+                ui.add_space(3.0);
+                theme::hp_bar(ui, entry.hp, entry.max_hp, 10.0);
+                ui.label(
+                    RichText::new(format!(
+                        "DMG {}  ·  RNG {:.0}  ·  SPD {:.1}",
+                        entry.kind.damage(research),
+                        entry.kind.attack_range(research),
+                        entry.kind.move_speed(research)
+                    ))
+                    .size(9.0)
+                    .color(TEXT_SECONDARY)
+                    .family(FontFamily::Monospace),
+                );
             });
         });
 }
