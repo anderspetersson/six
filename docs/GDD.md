@@ -1,21 +1,14 @@
-# Six — Game Design Document (Draft v0.1)
-
-*Working title: **SIX***
+# SIX — Game Design Document (Draft v0.1)
 
 ## 1. Overview
 
-**Six** is a systems-driven management/simulation game built in Bevy. You are the **S6 (signal officer) of a mechanized battalion**. Your job: keep the battalion talking, tracking, and seeing. The game begins with a single service — voice radio — and, as the battalion's operations grow, HQ demands more: data links, video feeds, secure networks, jam-resistant comms. Each new service is a new contract with new bandwidth, latency, and resilience requirements, and the communication network you build must serve all of them at once.
+**Six** is a systems-driven management/simulation game built in Bevy. You are tasked to win the war by equiping and upgrading the units comms and C2 services. As the enemy EW gets better and the need to communicate increases you will have to upgrade the comms to be jam-resistant. To shoot more artillery faster you need faster ways of communicating sensor information to the effectors (artillery / mortars).
 
 **Fantasy:** you're not the one shooting; you're the one making sure everyone else can coordinate. Every failure downstream (a strike called off, a unit going dark) traces back to your network.
 
-**Setting:** the map is the **NATO eastern flank** — a stylized eastern NATO frontier (Polish / Baltic side), not a generic flat field. NATO territory lies west of a marked front line; hostile forces lie east of it, and enemy waves enter from the east, moving west toward the squads. HQ sits on the west (NATO) side.
+**Setting:** the game have multiple playable maps, one of them is based in northen Finland, another one is in Poland.
 
-**Art style:** low-poly, flat-shaded, blocky city-builder aesthetic (reference: angled top-down camera, sage/khaki/sand pastel palette, untextured geometry, dense information HUD) — applied to a stylized battlefield instead of a city.
-
-### Pillars
-1. **The network is the game.** Everything fun comes from topology, capacity, and failure — not from controlling units.
-2. **Readable systems.** Signal quality, interference, and demand must be visible at a glance on the world and in the HUD.
-3. **Escalating complexity, constant clarity.** New services add layers, but the UI never hides *why* something broke.
+**Art style:** low-poly, flat-shaded, blocky city-builder aesthetic (reference: angled top-down camera, sage/khaki/sand pastel palette, untextured geometry, dense information HUD)
 
 ---
 
@@ -63,15 +56,6 @@ graph TD
     J -->|no| L["Wave cooldown; enemy grows stronger"]
     L --> A
 ```
-
-### The map — NATO eastern flank (issue #3)
-
-The map is a recognizable eastern flank, rendered in the same low-poly style (§5):
-
-- **Orientation:** east is +X, north is -Z (the camera sits south, looking north). The front line runs north-south at `x = 18` (`FRONT_LINE_X` in `world.rs`); NATO territory is west of it, hostile territory east. The ground is split at the line — sage NATO ground west, darker hostile ground east — and the line itself is marked with an amber line and posts.
-- **Geography:** the **Baltic Sea** occupies the north-west, and the **Vistula** runs north-south through the map (both drawn as raised blue planes). Patchwork fields, hedgerows, trees, and supply roads fill the rest.
-- **Named places** come from the streamed background map itself (Warsaw, Gdansk by the Baltic Sea, Poznan, Wroclaw, …); there are no `MapFeature` markers or HUD place list — the tactical overlay only draws the front line, HQ, units and decorations as icons (issue #12).
-- **Gameplay consequence:** the HQ is west of the front line, and every enemy wave spawns in a column down the east edge, moving west. Purchased units deploy at the HQ and defend the flank.
 
 ### Moment-to-moment (seconds–minutes)
 Income ticks in automatically during play. The player chooses how much goes to research and how much goes to production, then buys global communications upgrades or orders a unit. Production takes a short cooldown before the unit deploys at the HQ.
