@@ -1,6 +1,6 @@
 # Six — Game Design Document (Draft v0.1)
 
-*Working title: **Six** (after the S6). Alternatives: "Net Watch", "Signal Order".*
+*Working title: **SIX***
 
 ## 1. Overview
 

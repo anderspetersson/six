@@ -13,7 +13,7 @@ impl Plugin for SixPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {
-                title: "SIX — Signal Order".into(),
+                title: "SIX".into(),
                 resolution: (1440, 900).into(),
                 ..default()
             }),
