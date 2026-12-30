@@ -161,31 +161,41 @@ pub fn hud_production_panel(
         .constrain_to(viewport)
         .show(&ui, |ui| {
             theme::floating_panel_frame(ACCENT_GREEN).show(ui, |ui| {
-                ui.set_width(232.0);
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.label(
-                            RichText::new("UNIT PRODUCTION")
-                                .size(11.0)
-                                .strong()
-                                .color(TEXT_PRIMARY)
-                                .family(FontFamily::Monospace),
-                        );
-                        ui.label(
-                            RichText::new(format!(
-                                "${:.0} AVAILABLE  ·  DEPLOYS AT HQ",
-                                economy.production_funds.floor()
-                            ))
-                            .size(9.0)
-                            .color(TEXT_MUTED)
-                            .family(FontFamily::Monospace),
-                        );
-                    });
-                });
+                // Two columns of the same width as the old single column.
+                ui.set_width(440.0);
+                ui.label(
+                    RichText::new("UNIT PRODUCTION")
+                        .size(11.0)
+                        .strong()
+                        .color(TEXT_PRIMARY)
+                        .family(FontFamily::Monospace),
+                );
                 ui.add_space(8.0);
-                for kind in [UnitKind::Infantry, UnitKind::Mortar, UnitKind::Artillery] {
-                    production_row(ui, kind, unit_icons, &economy, &mut buy_writer);
-                }
+                ui.columns(2, |columns| {
+                    production_row(
+                        &mut columns[0],
+                        UnitKind::Infantry,
+                        unit_icons,
+                        &economy,
+                        &mut buy_writer,
+                    );
+                    production_row(
+                        &mut columns[1],
+                        UnitKind::Mortar,
+                        unit_icons,
+                        &economy,
+                        &mut buy_writer,
+                    );
+                });
+                ui.columns(2, |columns| {
+                    production_row(
+                        &mut columns[0],
+                        UnitKind::Artillery,
+                        unit_icons,
+                        &economy,
+                        &mut buy_writer,
+                    );
+                });
             });
         });
 }
@@ -322,10 +332,8 @@ fn draw_top_bar(
         .frame(theme::top_bar_frame())
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                let money_label = format!(
-                    "FUNDS  ${:.0}",
-                    economy.research_funds + economy.production_funds
-                );
+                let money_label =
+                    format!("${:.0}", economy.research_funds + economy.production_funds);
                 let money_button = theme::fixed_action_button(
                     ui,
                     money_label,
@@ -757,6 +765,48 @@ fn draw_unit_rail(
                 );
                 ui.add_space(4.0);
                 ui.label(
+                    RichText::new("SENSORS")
+                        .size(9.0)
+                        .strong()
+                        .color(TEXT_SECONDARY)
+                        .family(FontFamily::Monospace),
+                );
+                for sensor in research.sensor_equipment() {
+                    ui.label(
+                        RichText::new(sensor)
+                            .size(8.5)
+                            .color(TEXT_SECONDARY)
+                            .family(FontFamily::Monospace),
+                    );
+                }
+                ui.add_space(2.0);
+                ui.label(
+                    RichText::new("COMMUNICATION DEVICES")
+                        .size(9.0)
+                        .strong()
+                        .color(TEXT_SECONDARY)
+                        .family(FontFamily::Monospace),
+                );
+                let communication_devices = research.communication_devices();
+                if communication_devices.is_empty() {
+                    ui.label(
+                        RichText::new("No comms devices researched")
+                            .size(8.5)
+                            .color(TEXT_MUTED)
+                            .family(FontFamily::Monospace),
+                    );
+                } else {
+                    for device in communication_devices {
+                        ui.label(
+                            RichText::new(device)
+                                .size(8.5)
+                                .color(TEXT_SECONDARY)
+                                .family(FontFamily::Monospace),
+                        );
+                    }
+                }
+                ui.add_space(4.0);
+                ui.label(
                     RichText::new("COMMUNICATIONS")
                         .size(9.0)
                         .strong()
@@ -1001,31 +1051,18 @@ fn production_row(
                             TEXT_PRIMARY
                         }),
                 );
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 2.0;
-                    ui.label(
-                        RichText::new(format!("{} HP  ·", kind.max_hp()))
-                            .size(9.0)
-                            .color(if card_disabled {
-                                TEXT_MUTED
-                            } else {
-                                TEXT_SECONDARY
-                            })
-                            .family(FontFamily::Monospace),
-                    );
-                    ui.label(
-                        RichText::new(format!("${cost}"))
-                            .size(9.0)
-                            .color(if price_unaffordable {
-                                ACCENT_RED
-                            } else if card_disabled {
-                                TEXT_MUTED
-                            } else {
-                                TEXT_SECONDARY
-                            })
-                            .family(FontFamily::Monospace),
-                    );
-                });
+                ui.label(
+                    RichText::new(format!("${cost}"))
+                        .size(9.0)
+                        .color(if price_unaffordable {
+                            ACCENT_RED
+                        } else if card_disabled {
+                            TEXT_MUTED
+                        } else {
+                            TEXT_SECONDARY
+                        })
+                        .family(FontFamily::Monospace),
+                );
             });
             if is_building {
                 let remaining = economy.pending.map_or(0.0, |order| order.remaining_seconds);

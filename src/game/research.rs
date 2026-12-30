@@ -251,6 +251,38 @@ impl ResearchState {
         self.comms.iter().copied().max().unwrap_or(0)
     }
 
+    /// Sensors a friendly unit is equipped with: the base contact sensor
+    /// every unit carries, plus the researched sensor upgrades (issue #50).
+    pub fn sensor_equipment(&self) -> Vec<String> {
+        let mut equipment = vec!["SENSOR".to_owned()];
+        if self.level(EW_SENSORS) > 0 {
+            equipment.push(format!("EW SENSORS · LV {}", self.level(EW_SENSORS)));
+        }
+        if self.binoculars > 0 {
+            equipment.push(format!("BINOCULARS · LV {}", self.binoculars));
+        }
+        equipment
+    }
+
+    /// Communication devices a friendly unit is equipped with: the
+    /// researched comms branches other than EW Sensors (a sensor, not a
+    /// comms device). Unresearched branches are not equipped.
+    pub fn communication_devices(&self) -> Vec<String> {
+        [VHF, UHF, HF, SATCOM, LTE]
+            .into_iter()
+            .filter_map(|branch| {
+                let level = self.level(branch);
+                (level > 0).then(|| {
+                    format!(
+                        "{} · LV {}",
+                        COMMS_BRANCHES[branch].to_ascii_uppercase(),
+                        level
+                    )
+                })
+            })
+            .collect()
+    }
+
     pub fn buy_comms(&mut self, branch: usize, funds: &mut f32) -> bool {
         let Some(cur) = self.comms.get(branch).copied() else {
             return false;
@@ -415,6 +447,29 @@ mod tests {
         assert_eq!(r.link_range(), 18.0);
         assert_eq!(r.squad_attack_range(), 6.0);
         assert_eq!(r.squad_damage(), 2);
+    }
+
+    #[test]
+    fn equipment_lists_base_sensor_and_researched_devices() {
+        // Every unit carries the base sensor, and no comms devices are
+        // equipped before research (issue #50).
+        let r = ResearchState::default();
+        assert_eq!(r.sensor_equipment(), vec!["SENSOR"]);
+        assert!(r.communication_devices().is_empty());
+
+        let mut r = ResearchState::default();
+        let mut funds = 200.0;
+        assert!(r.buy_comms(EW_SENSORS, &mut funds));
+        assert!(r.buy_comms(EW_SENSORS, &mut funds));
+        assert!(r.buy_comms(VHF, &mut funds));
+        assert!(r.buy_comms(LTE, &mut funds));
+        r.binoculars = 1;
+        assert_eq!(
+            r.sensor_equipment(),
+            vec!["SENSOR", "EW SENSORS · LV 2", "BINOCULARS · LV 1"]
+        );
+        // EW Sensors is a sensor, not a comms device.
+        assert_eq!(r.communication_devices(), vec!["VHF · LV 1", "LTE · LV 1"]);
     }
 
     #[test]
