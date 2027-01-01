@@ -136,11 +136,22 @@ impl ResearchState {
         self.pending.map(ResearchOrder::progress)
     }
 
-    /// Spend the research budget and begin the next communications level.
-    pub fn start_comms_research(&mut self, branch: usize, funds: &mut f32) -> bool {
-        if self.pending.is_some() {
+    /// Queue an order, spending `cost` from `funds`. The single queue gate:
+    /// one order at a time, and only when funds cover the cost.
+    fn begin_order(&mut self, target: ResearchTarget, cost: u32, funds: &mut f32) -> bool {
+        if self.pending.is_some() || *funds < cost as f32 {
             return false;
         }
+        *funds -= cost as f32;
+        self.pending = Some(ResearchOrder {
+            target,
+            remaining_seconds: RESEARCH_TIME_SECONDS,
+        });
+        true
+    }
+
+    /// Spend the research budget and begin the next communications level.
+    pub fn start_comms_research(&mut self, branch: usize, funds: &mut f32) -> bool {
         let Some(cur) = self.comms.get(branch).copied() else {
             return false;
         };
@@ -148,52 +159,33 @@ impl ResearchState {
             return false;
         }
         let level = cur + 1;
-        let cost = comms_cost(level) as f32;
-        if *funds < cost {
-            return false;
-        }
-        *funds -= cost;
-        self.pending = Some(ResearchOrder {
-            target: ResearchTarget::Comms { branch, level },
-            remaining_seconds: RESEARCH_TIME_SECONDS,
-        });
-        true
+        self.begin_order(
+            ResearchTarget::Comms { branch, level },
+            comms_cost(level),
+            funds,
+        )
     }
 
     /// Spend the research budget and begin the next service level.
     pub fn start_service_research(&mut self, funds: &mut f32) -> bool {
-        if self.pending.is_some() || self.services >= SERVICES.len() as u8 {
+        if self.services >= SERVICES.len() as u8 {
             return false;
         }
         let level = self.services + 1;
-        let cost = service_cost(level) as f32;
-        if *funds < cost {
-            return false;
-        }
-        *funds -= cost;
-        self.pending = Some(ResearchOrder {
-            target: ResearchTarget::Service { level },
-            remaining_seconds: RESEARCH_TIME_SECONDS,
-        });
-        true
+        self.begin_order(ResearchTarget::Service { level }, service_cost(level), funds)
     }
 
     /// Spend the research budget and begin the next binoculars level.
     pub fn start_binoculars_research(&mut self, funds: &mut f32) -> bool {
-        if self.pending.is_some() || self.binoculars >= BINOCULARS_MAX_LEVEL {
+        if self.binoculars >= BINOCULARS_MAX_LEVEL {
             return false;
         }
         let level = self.binoculars + 1;
-        let cost = binoculars_cost(level) as f32;
-        if *funds < cost {
-            return false;
-        }
-        *funds -= cost;
-        self.pending = Some(ResearchOrder {
-            target: ResearchTarget::Binoculars { level },
-            remaining_seconds: RESEARCH_TIME_SECONDS,
-        });
-        true
+        self.begin_order(
+            ResearchTarget::Binoculars { level },
+            binoculars_cost(level),
+            funds,
+        )
     }
 
     pub fn level(&self, branch: usize) -> u8 {
@@ -283,32 +275,6 @@ impl ResearchState {
             .collect()
     }
 
-    pub fn buy_comms(&mut self, branch: usize, funds: &mut f32) -> bool {
-        let Some(cur) = self.comms.get(branch).copied() else {
-            return false;
-        };
-        if cur >= COMMS_MAX_LEVEL {
-            return false;
-        }
-        let cost = comms_cost(cur + 1);
-        if *funds < cost as f32 {
-            return false;
-        }
-        *funds -= cost as f32;
-        self.comms[branch] += 1;
-        true
-    }
-
-    pub fn buy_service(&mut self, funds: &mut f32) -> bool {
-        let next = self.services + 1;
-        let cost = service_cost(next);
-        if *funds < cost as f32 {
-            return false;
-        }
-        *funds -= cost as f32;
-        self.services = next;
-        true
-    }
 }
 
 /// Advance the active research order and apply its upgrade when it completes.
@@ -369,6 +335,38 @@ pub fn toggle_research_modal(
 mod tests {
     use super::*;
 
+    /// Run the real queued path: start an order, expire it, and let
+    /// `advance_research` apply it. No instant-purchase shortcut exists.
+    fn complete_pending(research: &mut ResearchState) {
+        if let Some(order) = research.pending.as_mut() {
+            order.remaining_seconds = 0.0;
+        }
+        let mut world = World::new();
+        world.insert_resource(std::mem::take(research));
+        world.init_resource::<crate::game::EventLog>();
+        let mut schedule = Schedule::default();
+        schedule.add_systems(advance_research);
+        schedule.run(&mut world);
+        *research = world
+            .remove_resource::<ResearchState>()
+            .expect("research resource");
+    }
+
+    fn research_comms(research: &mut ResearchState, funds: &mut f32, branch: usize) {
+        assert!(research.start_comms_research(branch, funds));
+        complete_pending(research);
+    }
+
+    fn research_service(research: &mut ResearchState, funds: &mut f32) {
+        assert!(research.start_service_research(funds));
+        complete_pending(research);
+    }
+
+    fn research_binoculars(research: &mut ResearchState, funds: &mut f32) {
+        assert!(research.start_binoculars_research(funds));
+        complete_pending(research);
+    }
+
     #[test]
     fn research_modal_starts_closed() {
         // The modal is closed until the player opens it (issue #2).
@@ -389,8 +387,8 @@ mod tests {
     fn vhf_widens_links_and_satcom_improves_fire() {
         let mut r = ResearchState::default();
         let mut funds = 100.0;
-        assert!(r.buy_comms(VHF, &mut funds));
-        assert!(r.buy_comms(SATCOM, &mut funds));
+        research_comms(&mut r, &mut funds, VHF);
+        research_comms(&mut r, &mut funds, SATCOM);
         assert_eq!(r.link_range(), 22.0);
         assert!((r.squad_attack_range() - 7.2).abs() < 1e-6);
         assert_eq!(r.squad_damage(), 3);
@@ -403,16 +401,16 @@ mod tests {
         // is no HP bonus to assert — link_range is the only LTE effect).
         let mut r = ResearchState::default();
         let mut funds = 200.0;
-        assert!(r.buy_comms(LTE, &mut funds));
+        research_comms(&mut r, &mut funds, LTE);
         assert_eq!(r.link_range(), 24.0);
-        assert!(r.buy_comms(LTE, &mut funds));
-        assert!(r.buy_comms(LTE, &mut funds));
+        research_comms(&mut r, &mut funds, LTE);
+        research_comms(&mut r, &mut funds, LTE);
         assert_eq!(r.link_range(), 36.0);
         // VHF and LTE stack.
         let mut r = ResearchState::default();
         let mut funds = 100.0;
-        assert!(r.buy_comms(VHF, &mut funds));
-        assert!(r.buy_comms(LTE, &mut funds));
+        research_comms(&mut r, &mut funds, VHF);
+        research_comms(&mut r, &mut funds, LTE);
         assert_eq!(r.link_range(), 28.0);
     }
 
@@ -422,10 +420,10 @@ mod tests {
         let mut funds = 100.0;
         assert!(!r.jam_resistant());
         assert!(!r.jam_immune());
-        assert!(r.buy_comms(HF, &mut funds));
+        research_comms(&mut r, &mut funds, HF);
         assert!(r.jam_resistant()); // Lv1 reduces comms disruption.
         assert!(!r.jam_immune());
-        assert!(r.buy_comms(HF, &mut funds));
+        research_comms(&mut r, &mut funds, HF);
         assert!(r.jam_immune()); // Lv2 prevents comms disruption.
     }
 
@@ -437,11 +435,11 @@ mod tests {
         assert_eq!(r.level(EW_SENSORS), 0);
         let mut r = ResearchState::default();
         let mut funds = 200.0;
-        assert!(r.buy_comms(EW_SENSORS, &mut funds));
+        research_comms(&mut r, &mut funds, EW_SENSORS);
         assert_eq!(r.sensor_range(), 6.0);
-        assert!(r.buy_comms(EW_SENSORS, &mut funds));
+        research_comms(&mut r, &mut funds, EW_SENSORS);
         assert_eq!(r.sensor_range(), 12.0);
-        assert!(r.buy_comms(EW_SENSORS, &mut funds));
+        research_comms(&mut r, &mut funds, EW_SENSORS);
         assert_eq!(r.sensor_range(), 18.0);
         // EW Sensors do not touch link range or fire stats.
         assert_eq!(r.link_range(), 18.0);
@@ -459,11 +457,11 @@ mod tests {
 
         let mut r = ResearchState::default();
         let mut funds = 200.0;
-        assert!(r.buy_comms(EW_SENSORS, &mut funds));
-        assert!(r.buy_comms(EW_SENSORS, &mut funds));
-        assert!(r.buy_comms(VHF, &mut funds));
-        assert!(r.buy_comms(LTE, &mut funds));
-        r.binoculars = 1;
+        research_comms(&mut r, &mut funds, EW_SENSORS);
+        research_comms(&mut r, &mut funds, EW_SENSORS);
+        research_comms(&mut r, &mut funds, VHF);
+        research_comms(&mut r, &mut funds, LTE);
+        research_binoculars(&mut r, &mut funds);
         assert_eq!(
             r.sensor_equipment(),
             vec!["SENSOR", "EW SENSORS · LV 2", "BINOCULARS · LV 1"]
@@ -473,14 +471,34 @@ mod tests {
     }
 
     #[test]
+    fn research_queue_gates_second_order_and_insufficient_funds() {
+        let mut r = ResearchState::default();
+        let mut funds = 500.0;
+        assert!(r.start_comms_research(VHF, &mut funds));
+        // A second order cannot start while one is pending.
+        assert!(!r.start_service_research(&mut funds));
+        assert!(!r.start_comms_research(LTE, &mut funds));
+        complete_pending(&mut r);
+        // Insufficient funds reject the order without spending.
+        let mut poor = 10.0;
+        assert!(!r.start_comms_research(LTE, &mut poor));
+        assert_eq!(poor, 10.0);
+        // Maxed branches reject further orders.
+        research_comms(&mut r, &mut funds, LTE);
+        research_comms(&mut r, &mut funds, LTE);
+        research_comms(&mut r, &mut funds, LTE);
+        assert!(!r.start_comms_research(LTE, &mut funds));
+    }
+
+    #[test]
     fn services_stack() {
         let mut r = ResearchState::default();
         let mut funds = 500.0;
-        assert!(r.buy_service(&mut funds)); // Voice
-        assert!(r.buy_service(&mut funds)); // BFT (friendly positions; no fire bonus)
-        assert!(r.buy_service(&mut funds)); // Plans
+        research_service(&mut r, &mut funds); // Voice
+        research_service(&mut r, &mut funds); // BFT (friendly positions; no fire bonus)
+        research_service(&mut r, &mut funds); // Plans
         assert_eq!(r.squad_attack_range(), 7.0);
-        assert!(r.buy_service(&mut funds)); // Digital Fires
+        research_service(&mut r, &mut funds); // Digital Fires
         assert_eq!(r.squad_damage(), 3);
         assert_eq!(r.attack_cooldown(), 1.1);
     }
