@@ -310,9 +310,7 @@ pub fn update_comms_overlay(
 
     let mut bar_idx = 0usize;
     let mut selected_bg_tf: Option<Transform> = None;
-    let mut squad_positions: Vec<(Entity, Vec3)> = Vec::new();
     for snap in &tactical.squads {
-        squad_positions.push((snap.entity, snap.position));
         sync_health_bar(
             &mut commands,
             &assets,
@@ -371,21 +369,20 @@ pub fn update_comms_overlay(
     // read as a connection from that unit; target shapes distinguish HQs
     // (diamonds) from other squads (circles).
     if let Some(selected) = player.selected
-        && let Some((_, selected_pos)) = squad_positions
-            .iter()
-            .find(|(entity, _)| *entity == selected)
+        && let Some(selected_snap) = tactical.squads.iter().find(|snap| snap.entity == selected)
     {
-        let a = *selected_pos;
+        let a = selected_snap.position;
         for &b in &tactical.hq_positions {
             if let Some(q) = link_quality(a.distance(b), link_range, tactical.link_jammed(a, b)) {
                 draw_link(&mut gizmos, &terrain, a, b, q, pulse);
                 draw_link_target(&mut gizmos, &terrain, b, true, color_for(q));
             }
         }
-        for &(entity, b) in &squad_positions {
-            if entity == selected {
+        for snap in &tactical.squads {
+            if snap.entity == selected {
                 continue;
             }
+            let b = snap.position;
             if let Some(q) = link_quality(a.distance(b), link_range, tactical.link_jammed(a, b)) {
                 draw_link(&mut gizmos, &terrain, a, b, q, pulse);
                 draw_link_target(&mut gizmos, &terrain, b, false, color_for(q));

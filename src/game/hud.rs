@@ -247,14 +247,11 @@ pub fn hud_panels(
     // Sensor positions and live enemies come from the `TacticalState`
     // snapshot, not fresh queries.
     if sigint.open && research.level(research::EW_SENSORS) > 0 {
-        let squad_positions: Vec<Vec3> =
-            tactical.sensor_positions.iter().map(|(_, p)| *p).collect();
-        let enemy_list: Vec<(Vec3, bool, u32)> = tactical
-            .enemies
-            .iter()
-            .map(|e| (e.position, e.ew, e.wave))
-            .collect();
-        let reports = detect_emitters(&squad_positions, &enemy_list, tactical.sensor_range);
+        let reports = detect_emitters(
+            &tactical.sensor_positions,
+            &tactical.enemies,
+            tactical.sensor_range,
+        );
 
         egui::Area::new(egui::Id::new("sigint"))
             .anchor(Align2::LEFT_BOTTOM, [12.0, -44.0])

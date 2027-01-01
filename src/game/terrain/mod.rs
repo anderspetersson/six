@@ -422,8 +422,7 @@ pub fn setup_terrain(
 pub fn sync_fog_of_war(
     screen: Res<State<super::GameScreen>>,
     terrain: Res<TerrainData>,
-    research: Res<super::research::ResearchState>,
-    friendly_units: Query<&Transform, (With<super::world::Squad>, Without<super::world::Dead>)>,
+    tactical: Res<super::tactical::TacticalState>,
     mut fog: ResMut<FogOfWar>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut overlays: Query<&mut Visibility, With<FogOverlay>>,
@@ -437,13 +436,13 @@ pub fn sync_fog_of_war(
         };
     }
 
-    let radius = super::tactical::optical_sensor_range(&research);
-    let mut coverage: Vec<(Vec3, f32)> = friendly_units
+    let mut coverage: Vec<(Vec3, f32)> = tactical
+        .squads
         .iter()
-        .map(|transform| {
+        .map(|squad| {
             (
-                Vec3::new(transform.translation.x, 0.0, transform.translation.z),
-                radius,
+                Vec3::new(squad.position.x, 0.0, squad.position.z),
+                tactical.optical_range,
             )
         })
         .collect();

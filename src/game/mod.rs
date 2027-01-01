@@ -276,18 +276,12 @@ pub struct MapSelection(pub Option<MapId>);
 /// available as the menu background.
 fn sync_unit_visibility(
     screen: Res<State<GameScreen>>,
-    research: Res<research::ResearchState>,
-    friendly_units: Query<&Transform, (With<world::Squad>, Without<world::Dead>)>,
+    tactical: Res<tactical::TacticalState>,
     mut units: UnitVisibilityQuery,
 ) {
-    let sensor_range = tactical::optical_sensor_range(&research);
-    let sensor_positions: Vec<(Vec3, f32)> = friendly_units
-        .iter()
-        .map(|transform| (transform.translation, sensor_range))
-        .collect();
     for (is_enemy, transform, mut visibility) in &mut units {
         *visibility = if *screen.get() == GameScreen::MainMenu
-            || (is_enemy && !tactical::position_is_sensed(transform.translation, &sensor_positions))
+            || (is_enemy && !tactical.is_sensed(transform.translation))
         {
             Visibility::Hidden
         } else {

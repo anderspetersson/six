@@ -78,16 +78,20 @@ pub fn optical_sensor_range(research: &ResearchState) -> f32 {
         + research.binoculars_visual_range_bonus()
 }
 
+/// Whether `position` lies within `radius` of `sensor` in the ground
+/// (XZ) plane. The single sensing predicate used by every coverage check.
+fn in_circle(position: Vec3, sensor: Vec3, radius: f32) -> bool {
+    Vec2::new(position.x, position.z).distance_squared(Vec2::new(sensor.x, sensor.z))
+        <= radius * radius
+}
+
 impl TacticalState {
     /// Whether a ground position is currently inside any friendly squad's
     /// optical coverage, measured in the map plane to match the range rings.
     pub fn is_sensed(&self, position: Vec3) -> bool {
-        let point = Vec2::new(position.x, position.z);
-        let range_squared = self.optical_range * self.optical_range;
-        self.squads.iter().any(|squad| {
-            let sensor = Vec2::new(squad.position.x, squad.position.z);
-            point.distance_squared(sensor) <= range_squared
-        })
+        self.squads
+            .iter()
+            .any(|squad| in_circle(position, squad.position, self.optical_range))
     }
 
     /// Whether `pos` is inside an effective EW comms-disruption field.
@@ -163,15 +167,6 @@ impl TacticalState {
     }
 }
 
-/// Whether any friendly unit covers `position`. Each entry pairs a unit's
-/// ground position with its effective optical radius.
-pub fn position_is_sensed(position: Vec3, sensors: &[(Vec3, f32)]) -> bool {
-    let point = Vec2::new(position.x, position.z);
-    sensors.iter().any(|(sensor, radius)| {
-        let sensor = Vec2::new(sensor.x, sensor.z);
-        point.distance_squared(sensor) <= radius * radius
-    })
-}
 
 /// One roster entry: a squad, live or `LOST`. `dead` is true once the
 /// squad's `Health` reached zero (whether or not its entity has been

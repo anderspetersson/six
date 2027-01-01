@@ -10,6 +10,7 @@
 //! is within `ResearchState::sensor_range` of it.
 
 use super::research::{EW_SENSORS, ResearchState};
+use super::tactical::EnemySnapshot;
 use super::terrain::TerrainData;
 use bevy::prelude::*;
 
@@ -55,32 +56,33 @@ pub fn frequency_mhz(position: Vec3, is_jammer: bool) -> f32 {
 }
 
 /// All emitters detected by at least one squad, reported from the nearest
-/// squad, sorted by distance. `enemies` are (position, is_jammer, wave)
-/// for live enemies only. An emitter beyond every squad's sensor range
-/// is not reported.
+/// squad, sorted by distance. Inputs are the `TacticalState` snapshot
+/// slices, so callers need no per-frame `Vec` copies. An emitter beyond
+/// every squad's sensor range is not reported.
 pub fn detect_emitters(
-    squad_positions: &[Vec3],
-    enemies: &[(Vec3, bool, u32)],
+    sensor_positions: &[(Entity, Vec3)],
+    enemies: &[EnemySnapshot],
     sensor_range: f32,
 ) -> Vec<EmitterReport> {
     let mut reports = Vec::new();
-    for (pos, is_jammer, wave) in enemies {
+    for enemy in enemies {
+        let pos = enemy.position;
         let mut best: Option<(Vec3, f32)> = None;
-        for squad_pos in squad_positions {
-            let d = squad_pos.distance(*pos);
+        for (_, squad_pos) in sensor_positions {
+            let d = squad_pos.distance(pos);
             if d <= sensor_range && best.is_none_or(|(_, bd)| d < bd) {
                 best = Some((*squad_pos, d));
             }
         }
         if let Some((squad_pos, distance)) = best {
             reports.push(EmitterReport {
-                position: *pos,
+                position: pos,
                 distance,
-                bearing_deg: bearing_deg(squad_pos, *pos),
-                signal_dbm: signal_dbm(distance, *is_jammer),
-                frequency_mhz: frequency_mhz(*pos, *is_jammer),
-                is_jammer: *is_jammer,
-                wave: *wave,
+                bearing_deg: bearing_deg(squad_pos, pos),
+                signal_dbm: signal_dbm(distance, enemy.ew),
+                frequency_mhz: frequency_mhz(pos, enemy.ew),
+                is_jammer: enemy.ew,
+                wave: enemy.wave,
             });
         }
     }
@@ -169,37 +171,32 @@ pub fn update_sigint_overlay(
     let pulse = (time.elapsed_secs() * 4.0).sin() * 0.5 + 0.5;
     // Live sensor positions and enemies come from the snapshot,
     // which already excludes `Dead` units.
-    let squad_positions: Vec<Vec3> = tactical.sensor_positions.iter().map(|(_, p)| *p).collect();
-    let live_enemies: Vec<(Vec3, bool)> = tactical
-        .enemies
-        .iter()
-        .map(|e| (e.position, e.ew))
-        .collect();
-    for squad_pos in &squad_positions {
-        for (enemy_pos, is_jammer) in &live_enemies {
-            if squad_pos.distance(*enemy_pos) <= sensor_range {
+    for (_, squad_pos) in &tactical.sensor_positions {
+        for enemy in &tactical.enemies {
+            if squad_pos.distance(enemy.position) <= sensor_range {
                 draw_fan_line(
                     &mut gizmos,
                     &terrain,
                     *squad_pos,
-                    *enemy_pos,
-                    emitter_color(*is_jammer),
+                    enemy.position,
+                    emitter_color(enemy.ew),
                     pulse,
                 );
             }
         }
     }
-    for (enemy_pos, is_jammer) in &live_enemies {
-        if squad_positions
+    for enemy in &tactical.enemies {
+        if tactical
+            .sensor_positions
             .iter()
-            .any(|sp| sp.distance(*enemy_pos) <= sensor_range)
+            .any(|(_, sp)| sp.distance(enemy.position) <= sensor_range)
         {
-            let ring_y = terrain.surface_y(enemy_pos.x, enemy_pos.z) + 0.25;
+            let ring_y = terrain.surface_y(enemy.position.x, enemy.position.z) + 0.25;
             let ring_iso = Isometry3d::new(
-                Vec3::new(enemy_pos.x, ring_y, enemy_pos.z),
+                Vec3::new(enemy.position.x, ring_y, enemy.position.z),
                 Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2),
             );
-            gizmos.circle(ring_iso, 1.6, emitter_color(*is_jammer));
+            gizmos.circle(ring_iso, 1.6, emitter_color(enemy.ew));
         }
     }
 }
@@ -230,11 +227,22 @@ mod tests {
 
     #[test]
     fn detect_emitters_uses_nearest_squad_and_sensor_range() {
-        let squads = vec![Vec3::new(0.0, 0.0, 0.0), Vec3::new(15.0, 0.0, 0.0)];
+        let squads = vec![
+            (Entity::from_raw_u32(1).expect("test entity"), Vec3::new(0.0, 0.0, 0.0)),
+            (Entity::from_raw_u32(2).expect("test entity"), Vec3::new(15.0, 0.0, 0.0)),
+        ];
+        let enemy = |id: u32, position: Vec3, ew: bool, wave: u32| EnemySnapshot {
+            entity: Entity::from_raw_u32(id).expect("test entity"),
+            hp: 12,
+            max_hp: 12,
+            position,
+            ew,
+            wave,
+        };
         let enemies = vec![
-            (Vec3::new(10.0, 0.0, 0.0), false, 1), // 10 from squad 1, 5 from squad 2
-            (Vec3::new(30.0, 0.0, 0.0), true, 2),  // out of range 12 for both
-            (Vec3::new(-12.0, 0.0, 0.0), true, 1), // exactly at range from squad 1
+            enemy(3, Vec3::new(10.0, 0.0, 0.0), false, 1), // 10 from squad 1, 5 from squad 2
+            enemy(4, Vec3::new(30.0, 0.0, 0.0), true, 2), // out of range 12 for both
+            enemy(5, Vec3::new(-12.0, 0.0, 0.0), true, 1), // exactly at range from squad 1
         ];
         let reports = detect_emitters(&squads, &enemies, 12.0);
         assert_eq!(reports.len(), 2);
