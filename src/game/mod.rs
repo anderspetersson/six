@@ -340,7 +340,7 @@ pub struct ToggleResearchModal;
 /// A research item the player can start from the research tree.
 #[derive(Debug, Clone, Copy)]
 pub enum ResearchPurchase {
-    Comms(usize),
+    Comms(research::CommsBranch),
     Service,
     Binoculars,
 }
@@ -395,7 +395,7 @@ fn handle_sigint_toggle(
     mut messages: MessageReader<ToggleSigint>,
 ) {
     for _ in messages.read() {
-        if research.level(research::EW_SENSORS) > 0 {
+        if research.level(research::CommsBranch::EwSensors) > 0 {
             state.open = !state.open;
         } else {
             state.open = false;
@@ -431,7 +431,7 @@ fn handle_buy_research(
                     let level = research.level(branch);
                     log.push(format!(
                         "Research started: {} level {}",
-                        research::COMMS_BRANCHES[branch],
+                        branch.label(),
                         level + 1
                     ));
                 }

@@ -9,7 +9,7 @@
 //! picture). Detection is pure: an enemy is reported iff some live squad
 //! is within `ResearchState::sensor_range` of it.
 
-use super::research::{EW_SENSORS, ResearchState};
+use super::research::{CommsBranch, ResearchState};
 use super::tactical::EnemySnapshot;
 use super::terrain::TerrainData;
 use bevy::prelude::*;
@@ -100,7 +100,7 @@ pub fn toggle_sigint_view(
     mut state: ResMut<SigintState>,
 ) {
     if keyboard.just_pressed(KeyCode::KeyV) {
-        if research.level(EW_SENSORS) > 0 {
+        if research.level(CommsBranch::EwSensors) > 0 {
             state.open = !state.open;
         } else {
             state.open = false;
@@ -276,7 +276,7 @@ mod tests {
         assert!(!world.resource::<SigintState>().open);
 
         // Once researched, pressing V opens it.
-        world.resource_mut::<ResearchState>().comms[EW_SENSORS] = 1;
+        world.resource_mut::<ResearchState>().comms[CommsBranch::EwSensors.index()] = 1;
         world.resource_mut::<ButtonInput<KeyCode>>().reset_all();
         world
             .resource_mut::<ButtonInput<KeyCode>>()

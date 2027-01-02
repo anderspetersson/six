@@ -246,7 +246,7 @@ pub fn hud_panels(
     // Drawn before modals so any open modal backdrop dims it cleanly.
     // Sensor positions and live enemies come from the `TacticalState`
     // snapshot, not fresh queries.
-    if sigint.open && research.level(research::EW_SENSORS) > 0 {
+    if sigint.open && research.level(research::CommsBranch::EwSensors) > 0 {
         let reports = detect_emitters(
             &tactical.sensor_positions,
             &tactical.enemies,
@@ -481,7 +481,7 @@ fn draw_top_bar(
                     }
 
                     // SIGINT button or compact locked indicator.
-                    if research.level(research::EW_SENSORS) > 0 {
+                    if research.level(research::CommsBranch::EwSensors) > 0 {
                         if theme::fixed_action_button(
                             ui,
                             "SIGINT [V]",
@@ -912,24 +912,24 @@ fn draw_unit_rail(
 /// VHF is the baseline handset.
 fn voice_comms_device(research: &ResearchState) -> &'static str {
     if research.jam_immune() {
-        if research.level(research::HF) >= 2 {
+        if research.level(research::CommsBranch::Hf) >= 2 {
             "HF"
-        } else if research.level(research::VHF) >= 3 {
+        } else if research.level(research::CommsBranch::Vhf) >= 3 {
             "VHF"
         } else {
             "UHF"
         }
-    } else if research.level(research::HF) >= 1 {
+    } else if research.level(research::CommsBranch::Hf) >= 1 {
         "HF"
-    } else if research.level(research::VHF) >= 2 {
+    } else if research.level(research::CommsBranch::Vhf) >= 2 {
         "VHF"
-    } else if research.level(research::UHF) >= 2 {
+    } else if research.level(research::CommsBranch::Uhf) >= 2 {
         "UHF"
-    } else if research.level(research::VHF) > 0 {
+    } else if research.level(research::CommsBranch::Vhf) > 0 {
         "VHF"
-    } else if research.level(research::UHF) > 0 {
+    } else if research.level(research::CommsBranch::Uhf) > 0 {
         "UHF"
-    } else if research.level(research::SATCOM) > 0 {
+    } else if research.level(research::CommsBranch::Satcom) > 0 {
         "SATCOM"
     } else {
         "VHF"
@@ -939,7 +939,7 @@ fn voice_comms_device(research: &ResearchState) -> &'static str {
 /// Digital Fires prefers LTE when available; otherwise it uses the
 /// battalion's voice radio for the shared target report.
 fn digital_fires_comms_device(research: &ResearchState) -> &'static str {
-    if research.level(research::LTE) > 0 {
+    if research.level(research::CommsBranch::Lte) > 0 {
         "LTE"
     } else {
         voice_comms_device(research)
@@ -1571,15 +1571,14 @@ fn draw_outcome_modal(
         });
 }
 
-fn branch_accent(branch: usize) -> Color32 {
+fn branch_accent(branch: research::CommsBranch) -> Color32 {
     match branch {
-        research::VHF => ACCENT_CYAN,
-        research::UHF => ACCENT_GREEN,
-        research::HF => ACCENT_AMBER,
-        research::SATCOM => ACCENT_ORANGE,
-        research::LTE => Color32::from_rgb(96, 165, 250),
-        research::EW_SENSORS => ACCENT_PURPLE,
-        _ => ACCENT_CYAN,
+        research::CommsBranch::Vhf => ACCENT_CYAN,
+        research::CommsBranch::Uhf => ACCENT_GREEN,
+        research::CommsBranch::Hf => ACCENT_AMBER,
+        research::CommsBranch::Satcom => ACCENT_ORANGE,
+        research::CommsBranch::Lte => Color32::from_rgb(96, 165, 250),
+        research::CommsBranch::EwSensors => ACCENT_PURPLE,
     }
 }
 
@@ -1686,11 +1685,11 @@ fn research_modal(
             economy,
             buy_research_writer,
             &[
-                research::VHF,
-                research::UHF,
-                research::HF,
-                research::SATCOM,
-                research::LTE,
+                research::CommsBranch::Vhf,
+                research::CommsBranch::Uhf,
+                research::CommsBranch::Hf,
+                research::CommsBranch::Satcom,
+                research::CommsBranch::Lte,
             ],
         ),
         ResearchTreeTab::Sensors => {
@@ -1701,11 +1700,80 @@ fn research_modal(
                     research,
                     economy,
                     buy_research_writer,
-                    &[research::EW_SENSORS],
+                    &[research::CommsBranch::EwSensors],
                 );
             });
         }
         ResearchTreeTab::Services => draw_services_tree(ui, research, economy, buy_research_writer),
+    }
+}
+
+/// Whether `level` is the next level to research and can be started now:
+/// it is the next level, nothing is researching it, the queue is free,
+/// and funds cover the cost. The single affordability gate for all trees.
+fn next_level_affordable(
+    research: &ResearchState,
+    economy: &EconomyState,
+    current: u8,
+    level: u8,
+    target: research::ResearchTarget,
+    cost: u32,
+) -> bool {
+    current + 1 == level
+        && research.progress_for(target).is_none()
+        && research.pending.is_none()
+        && economy.research_funds >= cost as f32
+}
+
+/// A vertical column: a root label at the top, then `count` level nodes
+/// chained by connector lines. Shared by the binoculars and comms trees.
+fn level_column(
+    tree_rect: Rect,
+    left: f32,
+    width: f32,
+    count: usize,
+) -> (Rect, Vec<Rect>) {
+    let root = Rect::from_min_size(
+        Pos2::new(left, tree_rect.top() + 3.0),
+        Vec2::new(width, 34.0),
+    );
+    let nodes: Vec<Rect> = (0..count)
+        .map(|level_index| {
+            Rect::from_min_size(
+                Pos2::new(
+                    left + width * 0.06,
+                    root.bottom() + 10.0 + level_index as f32 * 58.0,
+                ),
+                Vec2::new(width * 0.88, 46.0),
+            )
+        })
+        .collect();
+    (root, nodes)
+}
+
+/// Draw the connector lines from the root through each node of a column.
+fn draw_column_connectors(
+    painter: &egui::Painter,
+    root: Rect,
+    nodes: &[Rect],
+    accent: Color32,
+    owned_level: u8,
+) {
+    let mut previous = root;
+    for (level_index, node_rect) in nodes.iter().copied().enumerate() {
+        let line_color = with_alpha(
+            if owned_level > level_index as u8 {
+                ACCENT_GREEN
+            } else {
+                accent
+            },
+            125,
+        );
+        painter.line_segment(
+            [previous.center_bottom(), node_rect.center_top()],
+            Stroke::new(1.5, line_color),
+        );
+        previous = node_rect;
     }
 }
 
@@ -1716,33 +1784,11 @@ fn draw_binoculars_tree(
     buy_writer: &mut MessageWriter<BuyResearch>,
 ) {
     let tree_width = ui.available_width();
-    let tree_height = 230.0;
-    let (tree_rect, _) = ui.allocate_exact_size(Vec2::new(tree_width, tree_height), Sense::hover());
-    let branch_rect = Rect::from_min_size(
-        Pos2::new(tree_rect.left(), tree_rect.top() + 3.0),
-        Vec2::new(tree_width, 34.0),
-    );
-    let level_rects: [Rect; 2] = std::array::from_fn(|level_index| {
-        Rect::from_min_size(
-            Pos2::new(
-                tree_rect.center().x - tree_width * 0.44,
-                branch_rect.bottom() + 10.0 + level_index as f32 * 58.0,
-            ),
-            Vec2::new(tree_width * 0.88, 46.0),
-        )
-    });
-
+    let (tree_rect, _) = ui.allocate_exact_size(Vec2::new(tree_width, 230.0), Sense::hover());
+    let (root, level_rects) = level_column(tree_rect, tree_rect.left(), tree_width, 2);
     let painter = ui.painter();
-    let mut previous = branch_rect;
-    for node_rect in level_rects.iter().copied() {
-        painter.line_segment(
-            [previous.center_bottom(), node_rect.center_top()],
-            Stroke::new(1.5, with_alpha(ACCENT_CYAN, 125)),
-        );
-        previous = node_rect;
-    }
-
-    paint_branch_root(ui, branch_rect, "BINOCULARS", ACCENT_CYAN);
+    draw_column_connectors(painter, root, &level_rects, ACCENT_CYAN, research.binoculars);
+    paint_branch_root(ui, root, "BINOCULARS", ACCENT_CYAN);
     for (level_index, node_rect) in level_rects.into_iter().enumerate() {
         let level = level_index as u8 + 1;
         let owned = research.binoculars >= level;
@@ -1750,10 +1796,14 @@ fn draw_binoculars_tree(
         let target = research::ResearchTarget::Binoculars { level };
         let progress = research.progress_for(target);
         let cost = research::binoculars_cost(level);
-        let affordable = is_next
-            && progress.is_none()
-            && research.pending.is_none()
-            && economy.research_funds >= cost as f32;
+        let affordable = next_level_affordable(
+            research,
+            economy,
+            research.binoculars,
+            level,
+            target,
+            cost,
+        );
         let status = research_node_status(
             owned,
             is_next,
@@ -1786,7 +1836,7 @@ fn draw_comms_tree(
     research: &ResearchState,
     economy: &EconomyState,
     buy_research_writer: &mut MessageWriter<BuyResearch>,
-    branches: &[usize],
+    branches: &[research::CommsBranch],
 ) {
     let tree_width = ui.available_width();
     let column_gap = 10.0;
@@ -1797,78 +1847,48 @@ fn draw_comms_tree(
     let content_width =
         column_width * branches.len() as f32 + column_gap * branches.len().saturating_sub(1) as f32;
     let content_left = ((tree_width - content_width) * 0.5).max(0.0);
-    let tree_height = 230.0;
-    let (tree_rect, _) = ui.allocate_exact_size(Vec2::new(tree_width, tree_height), Sense::hover());
-    let branch_height = 34.0;
-    let level_height = 46.0;
-    let branch_top = tree_rect.top() + 3.0;
-    let branch_rects: Vec<Rect> = (0..branches.len())
+    let (tree_rect, _) = ui.allocate_exact_size(Vec2::new(tree_width, 230.0), Sense::hover());
+    let columns: Vec<(Rect, Vec<Rect>)> = (0..branches.len())
         .map(|column| {
-            Rect::from_min_size(
-                Pos2::new(
-                    tree_rect.left() + content_left + column as f32 * (column_width + column_gap),
-                    branch_top,
-                ),
-                Vec2::new(column_width, branch_height),
+            level_column(
+                tree_rect,
+                tree_rect.left() + content_left + column as f32 * (column_width + column_gap),
+                column_width,
+                3,
             )
         })
         .collect();
-    let level_rects: Vec<[Rect; 3]> = branch_rects
-        .iter()
-        .map(|branch_rect| {
-            std::array::from_fn(|level_index| {
-                Rect::from_min_size(
-                    Pos2::new(
-                        branch_rect.center().x - column_width * 0.44,
-                        branch_rect.bottom() + 10.0 + level_index as f32 * 58.0,
-                    ),
-                    Vec2::new(column_width * 0.88, level_height),
-                )
-            })
-        })
-        .collect();
-
     let painter = ui.painter();
     for (column, branch) in branches.iter().copied().enumerate() {
-        let current_level = research.level(branch);
-        let accent = branch_accent(branch);
-        let mut previous = branch_rects[column];
-        for (level_index, node_rect) in level_rects[column].into_iter().enumerate() {
-            let line_color = with_alpha(
-                if current_level > level_index as u8 {
-                    ACCENT_GREEN
-                } else {
-                    accent
-                },
-                125,
-            );
-            painter.line_segment(
-                [previous.center_bottom(), node_rect.center_top()],
-                Stroke::new(1.5, line_color),
-            );
-            previous = node_rect;
-        }
-    }
-
-    for (column, branch) in branches.iter().copied().enumerate() {
-        let accent = branch_accent(branch);
-        paint_branch_root(
-            ui,
-            branch_rects[column],
-            research::COMMS_BRANCHES[branch],
-            accent,
+        let (root, nodes) = &columns[column];
+        draw_column_connectors(
+            painter,
+            *root,
+            nodes,
+            branch_accent(branch),
+            research.level(branch),
         );
+    }
+    for (column, branch) in branches.iter().copied().enumerate() {
+        let (root, nodes) = columns[column].clone();
+        let accent = branch_accent(branch);
+        paint_branch_root(ui, root, branch.label(), accent);
         let current_level = research.level(branch);
-        for (level_index, node_rect) in level_rects[column].into_iter().enumerate() {
+        for (level_index, node_rect) in nodes.into_iter().enumerate() {
             let level = level_index as u8 + 1;
             let owned = current_level >= level;
             let is_next = current_level + 1 == level;
-            let progress = research.progress_for(research::ResearchTarget::Comms { branch, level });
+            let target = research::ResearchTarget::Comms { branch, level };
+            let progress = research.progress_for(target);
             let cost = research::comms_cost(level);
-            let affordable = is_next
-                && progress.is_none()
-                && research.pending.is_none()
-                && economy.research_funds >= cost as f32;
+            let affordable = next_level_affordable(
+                research,
+                economy,
+                current_level,
+                level,
+                target,
+                cost,
+            );
             let status = research_node_status(
                 owned,
                 is_next,
@@ -1878,12 +1898,13 @@ fn draw_comms_tree(
                 progress,
                 research.pending.is_some(),
             );
+            let effect = comms_effect_short(branch, level);
             if paint_research_node(
                 ui,
                 node_rect,
                 egui::Id::new(("comms-research-node", branch, level)),
                 &format!("LEVEL {level}"),
-                comms_effect_short(branch, level),
+                &effect,
                 &status,
                 accent,
                 owned,
@@ -1943,10 +1964,14 @@ fn draw_services_tree(
         let is_next = research.services + 1 == level;
         let progress = research.progress_for(research::ResearchTarget::Service { level });
         let cost = research::service_cost(level);
-        let affordable = is_next
-            && progress.is_none()
-            && research.pending.is_none()
-            && economy.research_funds >= cost as f32;
+        let affordable = next_level_affordable(
+            research,
+            economy,
+            research.services,
+            level,
+            research::ResearchTarget::Service { level },
+            cost,
+        );
         let status = research_node_status(
             owned,
             is_next,
@@ -1956,12 +1981,13 @@ fn draw_services_tree(
             progress,
             research.pending.is_some(),
         );
+        let effect = service_effect_short(level);
         if paint_research_node(
             ui,
             node_rect,
             egui::Id::new(("service-research-node", level)),
             &format!("{level} {}", research::SERVICES[idx]),
-            service_effect_short(level),
+            &effect,
             &status,
             ACCENT_GREEN,
             owned,
@@ -2028,22 +2054,25 @@ fn paint_branch_root(ui: &egui::Ui, rect: Rect, name: &str, accent: Color32) {
     );
 }
 
-fn comms_effect_short(branch: usize, level: u8) -> &'static str {
-    match branch {
-        research::VHF if level == 1 => "+4 link range",
-        research::VHF if level == 2 => "+4 range · freq hop",
-        research::VHF => "+4 range · fast freq hop",
-        research::UHF if level == 1 => "+0.24 squad speed",
-        research::UHF if level == 2 => "+0.24 speed · freq hop",
-        research::UHF => "+0.24 speed · fast freq hop",
-        research::HF => "Freq hopping · anti-jam",
-        research::SATCOM => "+1.2 atk range · +1 dmg",
-        research::LTE => "+6 comms range",
-        research::EW_SENSORS => "+6 sensor range",
-        _ => "",
+/// Short HUD wording for a comms branch level, derived from the
+/// canonical `research::branch_effect` text: keep the leading stat and
+/// shorten the frequency-hopping suffix.
+fn comms_effect_short(branch: research::CommsBranch, level: u8) -> String {
+    let full = research::branch_effect(branch, level);
+    let stat = full.split(" ·").next().unwrap_or(full);
+    if full.contains("frequency hopping halves") {
+        format!("{stat} · freq hop")
+    } else if full.contains("frequency hopping prevents") {
+        format!("{stat} · fast freq hop")
+    } else if full.contains("frequency hopping") {
+        "Freq hopping · anti-jam".to_owned()
+    } else {
+        stat.to_owned()
     }
 }
 
+/// Short HUD wording for a binoculars level, derived from
+/// `BINOCULARS_VISUAL_RANGE_BONUS` (6 per level).
 fn binoculars_effect_short(level: u8) -> &'static str {
     match level {
         1 => "+6 visual range",
@@ -2145,13 +2174,14 @@ fn paint_research_node(
         .clicked()
 }
 
-fn service_effect_short(level: u8) -> &'static str {
+/// Short HUD wording for a service level, derived from the canonical
+/// `research::service_effect` text (the clause after the name colon).
+fn service_effect_short(level: u8) -> String {
     match level {
-        1 => "Voice baseline",
-        2 => "Friendly positions",
-        3 => "+1 attack range",
-        4 => "+1 dmg · faster fire",
-        5 => "+1 dmg · +0.2 speed",
-        _ => "",
+        2 => "Friendly positions".to_owned(),
+        _ => {
+            let full = research::service_effect(level);
+            full.split_once(':').map_or(full, |(_, rest)| rest.trim()).to_owned()
+        }
     }
 }
