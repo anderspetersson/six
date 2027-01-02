@@ -53,55 +53,94 @@ pub fn generate(config: &TerrainConfig) -> TerrainData {
     let step = (half * 2.0) / res as f32;
 
     let mut rng = Rng::new(seed ^ 0x51a7_f141_a9d0_0001);
+    let features = define_features(half, &mut rng);
+    let (heights, road_mask, forest_mask, water_carve) =
+        build_heightfield(seed, half, side, step, &features);
+    let heights = grade_roads(heights, &road_mask, &water_carve, &features.bridges, side, half, step);
 
+    let mut data = TerrainData {
+        style: config.style,
+        seed,
+        half_extent: half,
+        resolution: res,
+        water_level: WATER_LEVEL,
+        base_y: BASE_Y,
+        heights,
+        road_mask,
+        forest_mask,
+        rivers: features.rivers.into_iter().map(|r| r.points).collect(),
+        lakes: features.lakes,
+        roads: features.roads.into_iter().map(|r| r.points).collect(),
+        bridges: features.bridges,
+        trees: Vec::new(),
+        rocks: Vec::new(),
+    };
+
+    scatter_forest(&mut data, seed ^ 0xf0ae_5700_0001);
+    scatter_rocks(&mut data, seed ^ 0xb01d_e200_0002);
+    data
+}
+
+/// The deterministic feature layout: peaks, lakes, rivers, roads, and
+/// the bridges where roads cross rivers. RNG draws happen in the
+/// original order so seeds produce the same maps as before.
+struct FinlandFeatures {
+    peaks: Vec<Peak>,
+    lakes: Vec<Lake>,
+    rivers: Vec<RiverDef>,
+    roads: Vec<RoadDef>,
+    bridges: Vec<Bridge>,
+}
+
+fn define_features(half: f32, rng: &mut Rng) -> FinlandFeatures {
     // Slight deterministic jitter so different seeds produce noticeably varied Finland maps
     // while always keeping the tactical core readable and balanced.
     let j = |rng: &mut Rng, amt: f32| rng.range(-amt, amt);
 
     // 1. Mountains / Finnish fells framing north, NW, NE, and SE flanks.
-    let peaks = [
+    let peaks = vec![
         // High northern Lapland fell massif.
         Peak {
-            center: Vec2::new(-44.0 + j(&mut rng, 6.0), -58.0 + j(&mut rng, 5.0)),
+            center: Vec2::new(-44.0 + j(rng, 6.0), -58.0 + j(rng, 5.0)),
             radius: 36.0,
             height: 24.5,
             elongation: Vec2::new(1.25, 0.85),
         },
         Peak {
-            center: Vec2::new(-16.0 + j(&mut rng, 6.0), -66.0 + j(&mut rng, 5.0)),
+            center: Vec2::new(-16.0 + j(rng, 6.0), -66.0 + j(rng, 5.0)),
             radius: 30.0,
             height: 21.0,
             elongation: Vec2::new(1.15, 0.90),
         },
         Peak {
-            center: Vec2::new(34.0 + j(&mut rng, 7.0), -62.0 + j(&mut rng, 5.0)),
+            center: Vec2::new(34.0 + j(rng, 7.0), -62.0 + j(rng, 5.0)),
             radius: 38.0,
             height: 26.0,
             elongation: Vec2::new(1.2, 0.92),
         },
         Peak {
-            center: Vec2::new(66.0 + j(&mut rng, 6.0), -42.0 + j(&mut rng, 6.0)),
+            center: Vec2::new(66.0 + j(rng, 6.0), -42.0 + j(rng, 6.0)),
             radius: 32.0,
             height: 20.5,
             elongation: Vec2::new(0.95, 1.2),
         },
         // Western ridge framing behind HQ.
         Peak {
-            center: Vec2::new(-68.0 + j(&mut rng, 5.0), -18.0 + j(&mut rng, 6.0)),
+            center: Vec2::new(-68.0 + j(rng, 5.0), -18.0 + j(rng, 6.0)),
             radius: 28.0,
             height: 15.5,
             elongation: Vec2::new(0.85, 1.25),
         },
         // Distant south-eastern ridge on the hostile side.
         Peak {
-            center: Vec2::new(68.0 + j(&mut rng, 5.0), 48.0 + j(&mut rng, 5.0)),
+            center: Vec2::new(68.0 + j(rng, 5.0), 48.0 + j(rng, 5.0)),
             radius: 34.0,
             height: 17.5,
             elongation: Vec2::new(1.1, 0.95),
         },
         // Low rolling hill flanking the south-west far corner.
         Peak {
-            center: Vec2::new(-66.0 + j(&mut rng, 5.0), 56.0 + j(&mut rng, 5.0)),
+            center: Vec2::new(-66.0 + j(rng, 5.0), 56.0 + j(rng, 5.0)),
             radius: 26.0,
             height: 10.5,
             elongation: Vec2::new(1.1, 1.0),
@@ -112,25 +151,25 @@ pub fn generate(config: &TerrainConfig) -> TerrainData {
     //    plus scenic lakes framing east, NW, and SE.
     let lakes = vec![
         Lake {
-            center: Vec2::new(-28.0 + j(&mut rng, 3.0), 28.0 + j(&mut rng, 3.0)),
+            center: Vec2::new(-28.0 + j(rng, 3.0), 28.0 + j(rng, 3.0)),
             radii: Vec2::new(15.5, 10.5),
             rotation: rng.range(-0.35, 0.35),
             depth: 3.4,
         },
         Lake {
-            center: Vec2::new(42.0 + j(&mut rng, 4.0), -20.0 + j(&mut rng, 4.0)),
+            center: Vec2::new(42.0 + j(rng, 4.0), -20.0 + j(rng, 4.0)),
             radii: Vec2::new(14.5, 10.0),
             rotation: rng.range(-0.5, 0.5),
             depth: 3.2,
         },
         Lake {
-            center: Vec2::new(-54.0 + j(&mut rng, 4.0), 16.0 + j(&mut rng, 4.0)),
+            center: Vec2::new(-54.0 + j(rng, 4.0), 16.0 + j(rng, 4.0)),
             radii: Vec2::new(12.0, 9.0),
             rotation: rng.range(-0.4, 0.4),
             depth: 2.8,
         },
         Lake {
-            center: Vec2::new(36.0 + j(&mut rng, 4.0), 54.0 + j(&mut rng, 4.0)),
+            center: Vec2::new(36.0 + j(rng, 4.0), 54.0 + j(rng, 4.0)),
             radii: Vec2::new(17.0, 11.5),
             rotation: rng.range(-0.3, 0.3),
             depth: 3.6,
@@ -139,29 +178,29 @@ pub fn generate(config: &TerrainConfig) -> TerrainData {
 
     // 3. Two meandering rivers flowing down from the northern highlands.
     let main_river_ctrl = [
-        Vec2::new(8.0 + j(&mut rng, 3.0), -half - 4.0),
-        Vec2::new(14.0 + j(&mut rng, 3.0), -64.0),
-        Vec2::new(4.0 + j(&mut rng, 2.5), -38.0),
-        Vec2::new(6.0 + j(&mut rng, 1.5), -18.0),
-        Vec2::new(5.5 + j(&mut rng, 1.0), -4.0),
-        Vec2::new(4.5 + j(&mut rng, 1.0), 10.0),
-        Vec2::new(-2.0 + j(&mut rng, 2.0), 28.0),
-        Vec2::new(-10.0 + j(&mut rng, 3.0), 52.0),
-        Vec2::new(-4.0 + j(&mut rng, 4.0), 76.0),
-        Vec2::new(-12.0 + j(&mut rng, 4.0), half + 4.0),
+        Vec2::new(8.0 + j(rng, 3.0), -half - 4.0),
+        Vec2::new(14.0 + j(rng, 3.0), -64.0),
+        Vec2::new(4.0 + j(rng, 2.5), -38.0),
+        Vec2::new(6.0 + j(rng, 1.5), -18.0),
+        Vec2::new(5.5 + j(rng, 1.0), -4.0),
+        Vec2::new(4.5 + j(rng, 1.0), 10.0),
+        Vec2::new(-2.0 + j(rng, 2.0), 28.0),
+        Vec2::new(-10.0 + j(rng, 3.0), 52.0),
+        Vec2::new(-4.0 + j(rng, 4.0), 76.0),
+        Vec2::new(-12.0 + j(rng, 4.0), half + 4.0),
     ];
     let east_river_ctrl = [
-        Vec2::new(52.0 + j(&mut rng, 3.0), -half - 4.0),
-        Vec2::new(46.0 + j(&mut rng, 3.0), -58.0),
-        Vec2::new(44.0 + j(&mut rng, 3.0), -34.0),
-        Vec2::new(42.0 + j(&mut rng, 2.5), -18.0),
-        Vec2::new(50.0 + j(&mut rng, 3.0), 6.0),
-        Vec2::new(46.0 + j(&mut rng, 3.0), 28.0),
-        Vec2::new(38.0 + j(&mut rng, 3.0), 52.0),
-        Vec2::new(26.0 + j(&mut rng, 4.0), 78.0),
-        Vec2::new(22.0 + j(&mut rng, 4.0), half + 4.0),
+        Vec2::new(52.0 + j(rng, 3.0), -half - 4.0),
+        Vec2::new(46.0 + j(rng, 3.0), -58.0),
+        Vec2::new(44.0 + j(rng, 3.0), -34.0),
+        Vec2::new(42.0 + j(rng, 2.5), -18.0),
+        Vec2::new(50.0 + j(rng, 3.0), 6.0),
+        Vec2::new(46.0 + j(rng, 3.0), 28.0),
+        Vec2::new(38.0 + j(rng, 3.0), 52.0),
+        Vec2::new(26.0 + j(rng, 4.0), 78.0),
+        Vec2::new(22.0 + j(rng, 4.0), half + 4.0),
     ];
-    let rivers = [
+    let rivers = vec![
         RiverDef {
             points: sample_catmull_rom(&main_river_ctrl, 16),
             half_width: 2.35,
@@ -177,31 +216,31 @@ pub fn generate(config: &TerrainConfig) -> TerrainData {
     // 4. Few sparse plowed gravel roads: one main east-west supply road,
     //    one branching forest spur curving north-south.
     let main_road_ctrl = [
-        Vec2::new(-half - 2.0, -8.0 + j(&mut rng, 2.0)),
-        Vec2::new(-64.0, -5.0 + j(&mut rng, 2.0)),
-        Vec2::new(-40.0, -2.5 + j(&mut rng, 1.5)),
-        Vec2::new(-24.0, -0.5 + j(&mut rng, 1.0)),
-        Vec2::new(-6.0, 0.5 + j(&mut rng, 1.0)),
-        Vec2::new(14.0, 1.5 + j(&mut rng, 1.0)),
-        Vec2::new(36.0, 4.0 + j(&mut rng, 2.0)),
-        Vec2::new(62.0, 7.5 + j(&mut rng, 2.5)),
-        Vec2::new(half + 2.0, 4.0 + j(&mut rng, 3.0)),
+        Vec2::new(-half - 2.0, -8.0 + j(rng, 2.0)),
+        Vec2::new(-64.0, -5.0 + j(rng, 2.0)),
+        Vec2::new(-40.0, -2.5 + j(rng, 1.5)),
+        Vec2::new(-24.0, -0.5 + j(rng, 1.0)),
+        Vec2::new(-6.0, 0.5 + j(rng, 1.0)),
+        Vec2::new(14.0, 1.5 + j(rng, 1.0)),
+        Vec2::new(36.0, 4.0 + j(rng, 2.0)),
+        Vec2::new(62.0, 7.5 + j(rng, 2.5)),
+        Vec2::new(half + 2.0, 4.0 + j(rng, 3.0)),
     ];
     let spur_road_ctrl = [
         Vec2::new(-24.0, -0.5),
-        Vec2::new(-22.0 + j(&mut rng, 2.0), -20.0),
-        Vec2::new(-16.0 + j(&mut rng, 2.0), -42.0),
-        Vec2::new(-12.0 + j(&mut rng, 3.0), -66.0),
-        Vec2::new(-8.0 + j(&mut rng, 3.0), -half - 2.0),
+        Vec2::new(-22.0 + j(rng, 2.0), -20.0),
+        Vec2::new(-16.0 + j(rng, 2.0), -42.0),
+        Vec2::new(-12.0 + j(rng, 3.0), -66.0),
+        Vec2::new(-8.0 + j(rng, 3.0), -half - 2.0),
     ];
     let south_spur_ctrl = [
         Vec2::new(-6.0, 0.5),
-        Vec2::new(-8.0 + j(&mut rng, 1.5), 18.0),
-        Vec2::new(-10.0 + j(&mut rng, 2.0), 38.0),
-        Vec2::new(2.0 + j(&mut rng, 3.0), 58.0),
-        Vec2::new(6.0 + j(&mut rng, 3.0), half + 2.0),
+        Vec2::new(-8.0 + j(rng, 1.5), 18.0),
+        Vec2::new(-10.0 + j(rng, 2.0), 38.0),
+        Vec2::new(2.0 + j(rng, 3.0), 58.0),
+        Vec2::new(6.0 + j(rng, 3.0), half + 2.0),
     ];
-    let roads = [
+    let roads = vec![
         RoadDef {
             points: sample_catmull_rom(&main_road_ctrl, 16),
             half_width: MAIN_ROAD_HALF_WIDTH,
@@ -249,6 +288,24 @@ pub fn generate(config: &TerrainConfig) -> TerrainData {
         }
     }
 
+    FinlandFeatures {
+        peaks,
+        lakes,
+        rivers,
+        roads,
+        bridges,
+    }
+}
+
+/// Evaluate the base heightfield, lake/river carving, and road/forest
+/// masks for every grid sample.
+fn build_heightfield(
+    seed: u64,
+    half: f32,
+    side: usize,
+    step: f32,
+    features: &FinlandFeatures,
+) -> (Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>) {
     // 5. Evaluate base heightfield, lake/river carving, and masks.
     let count = side * side;
     let mut heights = vec![0.0f32; count];
@@ -291,7 +348,7 @@ pub fn generate(config: &TerrainConfig) -> TerrainData {
                 0.52,
             );
             let cliff_detail = fbm(x * 0.09, z * 0.09, seed + 89, 2, 2.0, 0.5);
-            for peak in &peaks {
+            for peak in &features.peaks {
                 let d = (p - peak.center) / peak.elongation;
                 let dist_norm = d.length() / peak.radius;
                 if dist_norm < 1.0 {
@@ -305,7 +362,7 @@ pub fn generate(config: &TerrainConfig) -> TerrainData {
             let lake_warp = fbm(x * 0.055, z * 0.055, seed + 131, 3, 2.0, 0.5) * 0.24;
             let mut min_lake_h = h;
             let mut max_carve = 0.0f32;
-            for lake in &lakes {
+            for lake in &features.lakes {
                 let (sin_r, cos_r) = (-lake.rotation).sin_cos();
                 let local = p - lake.center;
                 let rx = local.x * cos_r - local.y * sin_r;
@@ -324,7 +381,7 @@ pub fn generate(config: &TerrainConfig) -> TerrainData {
             h = min_lake_h;
 
             // Carve meandering rivers into U-shaped glacial channels.
-            for river in &rivers {
+            for river in &features.rivers {
                 let d = polyline_distance(p, &river.points);
                 let bank_w = river.half_width + 3.8;
                 if d < bank_w {
@@ -342,7 +399,7 @@ pub fn generate(config: &TerrainConfig) -> TerrainData {
 
             // Compute road proximity mask (sparse rural roads).
             let mut best_road_t = 0.0f32;
-            for road in &roads {
+            for road in &features.roads {
                 let d = polyline_distance(p, &road.points);
                 let t = 1.0 - smoothstep(road.half_width * 0.72, road.half_width + 1.1, d);
                 best_road_t = best_road_t.max(t);
@@ -365,7 +422,21 @@ pub fn generate(config: &TerrainConfig) -> TerrainData {
             heights[idx] = h;
         }
     }
+    (heights, road_mask, forest_mask, water_carve)
 
+}
+
+/// Gently grade roadbeds along their polylines so plowed roads ride
+/// smoothly across hills and rise to meet bridge decks at crossings.
+fn grade_roads(
+    heights: Vec<f32>,
+    road_mask: &[f32],
+    water_carve: &[f32],
+    bridges: &[Bridge],
+    side: usize,
+    half: f32,
+    step: f32,
+) -> Vec<f32> {
     // 6. Gently grade roadbeds along their polylines so plowed roads ride smoothly across hills
     //    and rise gracefully to meet bridge decks at river crossings.
     let mut graded = heights.clone();
@@ -408,7 +479,7 @@ pub fn generate(config: &TerrainConfig) -> TerrainData {
             let blend = smoothstep(0.0, 0.9, r) * 0.78;
             graded[idx] = heights[idx] * (1.0 - blend) + avg * blend;
             // Raised bridge abutment ramps right next to bridges.
-            for b in &bridges {
+            for b in bridges {
                 let d = p.distance(b.center);
                 if d < b.length * 0.75 && d >= b.length * 0.35 {
                     let ramp = 1.0 - smoothstep(b.length * 0.38, b.length * 0.75, d);
@@ -418,35 +489,7 @@ pub fn generate(config: &TerrainConfig) -> TerrainData {
             }
         }
     }
-    heights = graded;
-
-    // 7. Build temporary TerrainData so we can query exact bilinear heights/slopes
-    //    when scattering trees and boulders.
-    let mut data = TerrainData {
-        style: config.style,
-        seed,
-        half_extent: half,
-        resolution: res,
-        water_level: WATER_LEVEL,
-        base_y: BASE_Y,
-        heights,
-        road_mask,
-        forest_mask,
-        rivers: rivers.into_iter().map(|r| r.points).collect(),
-        lakes,
-        roads: roads.into_iter().map(|r| r.points).collect(),
-        bridges,
-        trees: Vec::new(),
-        rocks: Vec::new(),
-    };
-
-    // 8. Scatter dense boreal pine/spruce forests with natural clearings.
-    scatter_forest(&mut data, seed ^ 0xf0ae_5700_0001);
-
-    // 9. Scatter granite boulders near cliffs, foothills, river bends, and lakeshores.
-    scatter_rocks(&mut data, seed ^ 0xb01d_e200_0002);
-
-    data
+    graded
 }
 
 fn is_tactical_clearing(p: Vec2) -> bool {
