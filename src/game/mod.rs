@@ -24,11 +24,12 @@ pub struct GamePlugin;
 
 /// Ordered phases within `Update` so input, mission lifecycle, terrain
 /// anchoring, and overlays run deterministically each frame. The simulation
-/// itself (wave spawning, movement, combat, effects, and the tick counter)
+/// itself (wave spawning, movement, combat, and the tick counter)
 /// runs in `FixedUpdate` at `TICK_HZ`, with elapsed simulation time scaled by
 /// `TICK_SCALE`, and is gated by mission and screen
-/// state; rendering helpers stay in `Update` so they keep running while
-/// the mission is paused or finished.
+/// state; transient combat effects animate smoothly in `Update` driven by
+/// `Time<Virtual>` (freezing on pause and scaling with speed), and rendering
+/// helpers stay in `Update` so they keep running while paused or finished.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub enum GameSet {
     Input,
@@ -97,7 +98,6 @@ impl Plugin for GamePlugin {
                     player::move_squads,
                     enemy::enemy_ai,
                     enemy::resolve_combat,
-                    effects::update_effects,
                     economy::tick_income,
                     economy::advance_production,
                     research::advance_research,
@@ -200,7 +200,13 @@ impl Plugin for GamePlugin {
             )
             .add_systems(
                 Update,
-                (overlay::update_comms_overlay, sigint::update_sigint_overlay)
+                (
+                    overlay::update_comms_overlay,
+                    sigint::update_sigint_overlay,
+                    effects::update_effects
+                        .run_if(in_state(MissionStatus::InProgress))
+                        .run_if(in_state(GameScreen::Playing)),
+                )
                     .chain()
                     .in_set(GameSet::Overlay),
             )

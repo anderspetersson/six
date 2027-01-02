@@ -374,6 +374,7 @@ pub fn resolve_combat(
     mut log: ResMut<super::EventLog>,
     research: Res<ResearchState>,
     effect_assets: Res<super::effects::EffectAssets>,
+    terrain: Res<super::terrain::TerrainData>,
     tactical: Res<super::tactical::TacticalState>,
     mut enemies: Query<
         (Entity, &mut Enemy, &mut Health, &Transform),
@@ -400,11 +401,16 @@ pub fn resolve_combat(
             }
 
             squad.pending_shot = None;
-            super::effects::spawn_burst(
+            let explosion = match squad.kind {
+                UnitKind::Artillery => super::effects::ExplosionKind::ArtilleryImpact,
+                _ => super::effects::ExplosionKind::MortarImpact,
+            };
+            super::effects::spawn_explosion(
                 &mut commands,
                 &effect_assets,
+                &terrain,
                 shot.impact_position,
-                effect_assets.burst_indirect.clone(),
+                explosion,
             );
             if let Ok((_, _enemy, mut enemy_health, _)) = enemies.get_mut(shot.target)
                 && enemy_health.hp > 0
@@ -462,6 +468,14 @@ pub fn resolve_combat(
             UnitKind::Mortar => effect_assets.tracer_mortar.clone(),
             UnitKind::Artillery => effect_assets.tracer_artillery.clone(),
         };
+        let heavy = !matches!(squad.kind, UnitKind::Infantry);
+        super::effects::spawn_muzzle_flash(
+            &mut commands,
+            &effect_assets,
+            sq_pos,
+            et.translation,
+            heavy,
+        );
         super::effects::spawn_tracer(
             &mut commands,
             &effect_assets,
@@ -488,13 +502,22 @@ pub fn resolve_combat(
         if enemy_health.hp <= 0 {
             commands.entity(eent).insert(Dead);
             mission.kills += 1;
-            super::effects::spawn_burst(
+            super::effects::spawn_explosion(
                 &mut commands,
                 &effect_assets,
+                &terrain,
                 et.translation,
-                effect_assets.burst_enemy.clone(),
+                super::effects::ExplosionKind::UnitDestroyed,
             );
             log.push(format!("{} destroyed an enemy", squad.name));
+        } else {
+            super::effects::spawn_explosion(
+                &mut commands,
+                &effect_assets,
+                &terrain,
+                et.translation,
+                super::effects::ExplosionKind::SmallHit,
+            );
         }
     }
 
@@ -520,11 +543,31 @@ pub fn resolve_combat(
             };
             health.hp = (health.hp - enemy.attack_damage).max(0);
             enemy.attack_timer = enemy.attack_cooldown;
-            super::effects::spawn_burst(
+            super::effects::spawn_muzzle_flash(
                 &mut commands,
                 &effect_assets,
+                epos,
                 st.translation,
-                effect_assets.burst_squad.clone(),
+                false,
+            );
+            super::effects::spawn_tracer(
+                &mut commands,
+                &effect_assets,
+                epos,
+                st.translation,
+                effect_assets.tracer_enemy.clone(),
+            );
+            let explosion = if health.hp == 0 {
+                super::effects::ExplosionKind::UnitDestroyed
+            } else {
+                super::effects::ExplosionKind::SmallHit
+            };
+            super::effects::spawn_explosion(
+                &mut commands,
+                &effect_assets,
+                &terrain,
+                st.translation,
+                explosion,
             );
             if health.hp == 0 {
                 commands.entity(ent).insert(Dead);
