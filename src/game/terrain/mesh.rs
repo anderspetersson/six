@@ -12,16 +12,28 @@ use bevy::mesh::{Indices, Mesh, PrimitiveTopology};
 use super::TerrainData;
 use super::noise::{fbm, smoothstep};
 
-/// Helper converting sRGB `(r, g, b)` to linear RGBA for `Mesh::ATTRIBUTE_COLOR`.
+/// Convert sRGB `(r, g, b, a)` to linear RGBA for `Mesh::ATTRIBUTE_COLOR`.
 #[inline]
-fn srgb(r: f32, g: f32, b: f32) -> [f32; 4] {
-    LinearRgba::from(Color::srgb(r, g, b)).to_f32_array()
+fn srgb_a(r: f32, g: f32, b: f32, a: f32) -> [f32; 4] {
+    LinearRgba::from(Color::srgba(r, g, b, a)).to_f32_array()
 }
 
-/// Helper converting sRGB `(r, g, b, a)` to linear RGBA for translucent meshes.
+#[inline]
+fn srgb(r: f32, g: f32, b: f32) -> [f32; 4] {
+    srgb_a(r, g, b, 1.0)
+}
+
 #[inline]
 fn srgba(r: f32, g: f32, b: f32, a: f32) -> [f32; 4] {
-    LinearRgba::from(Color::srgba(r, g, b, a)).to_f32_array()
+    srgb_a(r, g, b, a)
+}
+
+/// Grid cell bounds for cell `(ix, iz)`: `(x0, z0, x1, z1)` at the
+/// cell's lower-left corner and `step` beyond it.
+fn cell_bounds(data: &TerrainData, ix: usize, iz: usize, step: f32) -> (f32, f32, f32, f32) {
+    let x0 = -data.half_extent + ix as f32 * step;
+    let z0 = -data.half_extent + iz as f32 * step;
+    (x0, z0, x0 + step, z0 + step)
 }
 
 #[inline]
@@ -45,24 +57,7 @@ struct MeshBuilder {
 
 impl MeshBuilder {
     fn push_tri(&mut self, a: Vec3, b: Vec3, c: Vec3, color: [f32; 4]) {
-        let n = (b - a).cross(c - a).normalize_or_zero();
-        if n == Vec3::ZERO {
-            return;
-        }
-        let base = self.positions.len() as u32;
-        self.positions.push(a.to_array());
-        self.positions.push(b.to_array());
-        self.positions.push(c.to_array());
-        let na = n.to_array();
-        self.normals.push(na);
-        self.normals.push(na);
-        self.normals.push(na);
-        self.colors.push(color);
-        self.colors.push(color);
-        self.colors.push(color);
-        self.indices.push(base);
-        self.indices.push(base + 1);
-        self.indices.push(base + 2);
+        self.push_tri_grad(a, b, c, color, color, color);
     }
 
     fn push_tri_grad(
@@ -240,7 +235,7 @@ fn finland_facet_color(data: &TerrainData, center: Vec3, normal: Vec3) -> [f32; 
 pub fn build_terrain_mesh(data: &TerrainData) -> Mesh {
     let res = data.resolution;
     let side = res + 1;
-    let step = (data.half_extent * 2.0) / res as f32;
+    let step = data.step();
     let mut b = MeshBuilder::default();
     b.positions.reserve(res * res * 6);
     b.normals.reserve(res * res * 6);
@@ -248,11 +243,8 @@ pub fn build_terrain_mesh(data: &TerrainData) -> Mesh {
     b.indices.reserve(res * res * 6);
 
     for iz in 0..res {
-        let z0 = -data.half_extent + iz as f32 * step;
-        let z1 = z0 + step;
         for ix in 0..res {
-            let x0 = -data.half_extent + ix as f32 * step;
-            let x1 = x0 + step;
+            let (x0, z0, x1, z1) = cell_bounds(data, ix, iz, step);
 
             let p00 = Vec3::new(x0, data.heights[iz * side + ix], z0);
             let p10 = Vec3::new(x1, data.heights[iz * side + ix + 1], z0);
@@ -282,7 +274,7 @@ pub fn build_terrain_mesh(data: &TerrainData) -> Mesh {
 /// so the overlay follows slopes, water, and bridges without z-fighting.
 pub fn build_fog_mesh(data: &TerrainData, sensors: &[(Vec3, f32)]) -> Mesh {
     let res = data.resolution;
-    let step = (data.half_extent * 2.0) / res as f32;
+    let step = data.step();
     let lift = 0.10;
     let fade_width = step * 1.5;
     let mut b = MeshBuilder::default();
@@ -298,11 +290,8 @@ pub fn build_fog_mesh(data: &TerrainData, sensors: &[(Vec3, f32)]) -> Mesh {
     };
 
     for iz in 0..res {
-        let z0 = -data.half_extent + iz as f32 * step;
-        let z1 = z0 + step;
         for ix in 0..res {
-            let x0 = -data.half_extent + ix as f32 * step;
-            let x1 = x0 + step;
+            let (x0, z0, x1, z1) = cell_bounds(data, ix, iz, step);
 
             let p00 = Vec3::new(x0, data.surface_y(x0, z0) + lift, z0);
             let p10 = Vec3::new(x1, data.surface_y(x1, z0) + lift, z0);
@@ -339,7 +328,7 @@ pub fn build_fog_mesh(data: &TerrainData, sensors: &[(Vec3, f32)]) -> Mesh {
 pub fn build_diorama_skirt_mesh(data: &TerrainData) -> Mesh {
     let res = data.resolution;
     let side = res + 1;
-    let step = (data.half_extent * 2.0) / res as f32;
+    let step = data.step();
     let half = data.half_extent;
     let base_y = data.base_y;
 
@@ -431,7 +420,7 @@ pub fn build_diorama_skirt_mesh(data: &TerrainData) -> Mesh {
 pub fn build_water_mesh(data: &TerrainData) -> Mesh {
     let res = data.resolution;
     let side = res + 1;
-    let step = (data.half_extent * 2.0) / res as f32;
+    let step = data.step();
     let half = data.half_extent;
     let wl = data.water_level;
 
@@ -442,11 +431,8 @@ pub fn build_water_mesh(data: &TerrainData) -> Mesh {
     let mut b = MeshBuilder::default();
 
     for iz in 0..res {
-        let z0 = -half + iz as f32 * step;
-        let z1 = z0 + step;
         for ix in 0..res {
-            let x0 = -half + ix as f32 * step;
-            let x1 = x0 + step;
+            let (x0, z0, x1, z1) = cell_bounds(data, ix, iz, step);
 
             let h00 = data.heights[iz * side + ix];
             let h10 = data.heights[iz * side + ix + 1];

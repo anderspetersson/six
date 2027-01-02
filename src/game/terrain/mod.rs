@@ -147,6 +147,11 @@ impl TerrainData {
         }
     }
 
+    /// Grid cell size: the full slab width divided by the resolution.
+    pub fn step(&self) -> f32 {
+        (self.half_extent * 2.0) / self.resolution as f32
+    }
+
     /// Pan/camera bounds covering the generated diorama: `(min_xz, max_xz)`.
     pub fn bounds(&self) -> (Vec2, Vec2) {
         (
