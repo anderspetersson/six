@@ -356,16 +356,37 @@ pub fn stat_tile(ui: &mut egui::Ui, label: &str, value: &str, accent: Color32, w
         });
 }
 
+/// Health bands shared by every health display (HUD bars and overlay
+/// bars). The 0.35 / 0.7 thresholds live here only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HpBand {
+    Depleted,
+    Critical,
+    Damaged,
+    Healthy,
+}
+
+impl HpBand {
+    pub fn from_frac(frac: f32) -> Self {
+        if frac <= 0.0 {
+            Self::Depleted
+        } else if frac < 0.35 {
+            Self::Critical
+        } else if frac < 0.7 {
+            Self::Damaged
+        } else {
+            Self::Healthy
+        }
+    }
+}
+
 /// Color-graded health fraction color.
 pub fn hp_color(frac: f32) -> Color32 {
-    if frac <= 0.0 {
-        TEXT_MUTED
-    } else if frac < 0.35 {
-        ACCENT_RED
-    } else if frac < 0.7 {
-        ACCENT_AMBER
-    } else {
-        ACCENT_GREEN
+    match HpBand::from_frac(frac) {
+        HpBand::Depleted => TEXT_MUTED,
+        HpBand::Critical => ACCENT_RED,
+        HpBand::Damaged => ACCENT_AMBER,
+        HpBand::Healthy => ACCENT_GREEN,
     }
 }
 

@@ -13,6 +13,7 @@ use super::enemy::{Enemy, JAM_RADIUS, can_engage_enemy};
 use super::player::PlayerState;
 use super::research::ResearchState;
 use super::terrain::TerrainData;
+use super::theme::HpBand;
 use super::world::{HQNode, Squad};
 
 /// Shared meshes and materials for pooled overlay quads/bars.
@@ -264,9 +265,11 @@ fn sync_health_bar(
     let fill_tf = Transform::from_translation(Vec3::new(pos.x, y + 0.02, pos.z) + fill_offset)
         .with_rotation(rot)
         .with_scale(Vec3::new(2.4 * frac, 0.18, 0.26));
-    let fill_mat = if !good || frac < 0.35 {
+    // Enemies are always red; friendly bars follow the shared HpBand
+    // thresholds.
+    let fill_mat = if !good || matches!(HpBand::from_frac(frac), HpBand::Depleted | HpBand::Critical) {
         assets.hp_red.clone()
-    } else if frac < 0.7 {
+    } else if HpBand::from_frac(frac) == HpBand::Damaged {
         assets.hp_amber.clone()
     } else {
         assets.hp_green.clone()
@@ -520,6 +523,16 @@ pub fn update_comms_overlay(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn hp_band_thresholds() {
+        assert_eq!(HpBand::from_frac(0.0), HpBand::Depleted);
+        assert_eq!(HpBand::from_frac(0.34), HpBand::Critical);
+        assert_eq!(HpBand::from_frac(0.35), HpBand::Damaged);
+        assert_eq!(HpBand::from_frac(0.69), HpBand::Damaged);
+        assert_eq!(HpBand::from_frac(0.7), HpBand::Healthy);
+        assert_eq!(HpBand::from_frac(1.0), HpBand::Healthy);
+    }
+
     #[test]
     fn quality_thresholds() {
         assert_eq!(link_quality(5.0, 18.0, false), Some(LinkQuality::Good));
