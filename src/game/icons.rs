@@ -46,50 +46,62 @@ pub const SIDC_HQ: &str = "16031002161110000000";
 pub const SIDC_ENEMY: &str = "16061000121211000000";
 pub const SIDC_ENEMY_EW: &str = "16061000121505000000";
 
+/// One APP-6(E) symbol: its 3D material, plus an egui texture for
+/// friendly units shown in roster/procurement cards. Hostile and HQ
+/// symbols are material-only (`icon: None`).
+#[derive(Debug, Clone)]
+pub struct Symbol {
+    pub material: Handle<StandardMaterial>,
+    pub icon: Option<Handle<Image>>,
+}
+
+impl Symbol {
+    /// The egui texture for this symbol; panics for material-only symbols.
+    pub fn icon_handle(&self) -> Handle<Image> {
+        self.icon.clone().expect("this symbol carries an egui icon")
+    }
+}
+
 /// All APP-6(E) icon handles, built once at startup.
 #[derive(Resource)]
 pub struct IconSet {
     /// Unit `Plane3d` (1 x 1, +Y normal); scale it per icon.
     pub plane: Handle<Mesh>,
     /// Friendly mechanized infantry squads, indexed by `id - 1`.
-    pub infantry: [Handle<StandardMaterial>; 3],
-    /// Matching APP-6(E) textures for egui roster and procurement cards.
-    pub infantry_icons: [Handle<Image>; 3],
+    pub infantry: [Symbol; 3],
     /// Friendly mortar section.
-    pub mortar: Handle<StandardMaterial>,
-    pub mortar_icon: Handle<Image>,
+    pub mortar: Symbol,
     /// Friendly field artillery platoon.
-    pub artillery: Handle<StandardMaterial>,
-    pub artillery_icon: Handle<Image>,
+    pub artillery: Symbol,
     /// Hostile infantry unit.
-    pub enemy: Handle<StandardMaterial>,
+    pub enemy: Symbol,
     /// Hostile electromagnetic warfare (jammer) unit.
-    pub enemy_ew: Handle<StandardMaterial>,
+    pub enemy_ew: Symbol,
     /// Friendly Signal Battalion HQ.
-    pub hq: Handle<StandardMaterial>,
+    pub hq: Symbol,
 }
 
 impl IconSet {
-    /// The APP-6(E) material for a friendly unit (`id` is 1-based).
-    pub fn unit_for(&self, kind: UnitKind, id: u32) -> Handle<StandardMaterial> {
+    /// The symbol for a friendly unit (`id` is 1-based). The single
+    /// modulo-indexing point shared by `unit_for` and `unit_icon`.
+    pub fn symbol_for(&self, kind: UnitKind, id: u32) -> &Symbol {
         match kind {
             UnitKind::Infantry => {
-                self.infantry[(id.saturating_sub(1) as usize) % self.infantry.len()].clone()
+                &self.infantry[(id.saturating_sub(1) as usize) % self.infantry.len()]
             }
-            UnitKind::Mortar => self.mortar.clone(),
-            UnitKind::Artillery => self.artillery.clone(),
+            UnitKind::Mortar => &self.mortar,
+            UnitKind::Artillery => &self.artillery,
         }
+    }
+
+    /// The APP-6(E) material for a friendly unit (`id` is 1-based).
+    pub fn unit_for(&self, kind: UnitKind, id: u32) -> Handle<StandardMaterial> {
+        self.symbol_for(kind, id).material.clone()
     }
 
     /// APP-6(E) image matching the material used for a deployed unit.
     pub fn unit_icon(&self, kind: UnitKind, id: u32) -> Handle<Image> {
-        match kind {
-            UnitKind::Infantry => self.infantry_icons
-                [(id.saturating_sub(1) as usize) % self.infantry_icons.len()]
-            .clone(),
-            UnitKind::Mortar => self.mortar_icon.clone(),
-            UnitKind::Artillery => self.artillery_icon.clone(),
-        }
+        self.symbol_for(kind, id).icon_handle()
     }
 }
 
@@ -191,8 +203,24 @@ fn app6e_material(
     rgba_to_material(images, materials, data)
 }
 
+fn build_symbol(
+    images: &mut Assets<Image>,
+    materials: &mut Assets<StandardMaterial>,
+    font_resolver: &usvg::FontdbResolver,
+    sidc: &str,
+    designation: Option<&str>,
+    with_icon: bool,
+) -> Symbol {
+    let (material, icon) = app6e_material(images, materials, font_resolver, sidc, designation);
+    Symbol {
+        material,
+        icon: with_icon.then_some(icon),
+    }
+}
+
 /// Build the [`IconSet`] once, at startup, before any spawn system
-/// runs (see the `.chain()` in `GamePlugin`).
+/// runs (see the `.chain()` in `GamePlugin`). Friendly units get an
+/// egui icon; hostile/HQ symbols are material-only.
 pub fn build_icon_set(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -201,66 +229,40 @@ pub fn build_icon_set(
 ) {
     let font_resolver = usvg::FontdbResolver::system();
     let plane = meshes.add(Plane3d::default());
-    let (infantry_1, infantry_icon_1) = app6e_material(
-        &mut images,
-        &mut materials,
-        &font_resolver,
-        SIDC_INFANTRY,
-        Some("1"),
-    );
-    let (infantry_2, infantry_icon_2) = app6e_material(
-        &mut images,
-        &mut materials,
-        &font_resolver,
-        SIDC_INFANTRY,
-        Some("2"),
-    );
-    let (infantry_3, infantry_icon_3) = app6e_material(
-        &mut images,
-        &mut materials,
-        &font_resolver,
-        SIDC_INFANTRY,
-        Some("3"),
-    );
-    let infantry = [infantry_1, infantry_2, infantry_3];
-    let infantry_icons = [infantry_icon_1, infantry_icon_2, infantry_icon_3];
-    let (mortar, mortar_icon) = app6e_material(
-        &mut images,
-        &mut materials,
-        &font_resolver,
-        SIDC_MORTAR,
-        None,
-    );
-    let (artillery, artillery_icon) = app6e_material(
+    let infantry: [Symbol; 3] = std::array::from_fn(|i| {
+        build_symbol(
+            &mut images,
+            &mut materials,
+            &font_resolver,
+            SIDC_INFANTRY,
+            Some(["1", "2", "3"][i]),
+            true,
+        )
+    });
+    let mortar = build_symbol(&mut images, &mut materials, &font_resolver, SIDC_MORTAR, None, true);
+    let artillery = build_symbol(
         &mut images,
         &mut materials,
         &font_resolver,
         SIDC_ARTILLERY,
         None,
+        true,
     );
-    let (enemy, _) = app6e_material(
-        &mut images,
-        &mut materials,
-        &font_resolver,
-        SIDC_ENEMY,
-        None,
-    );
-    let (enemy_ew, _) = app6e_material(
+    let enemy = build_symbol(&mut images, &mut materials, &font_resolver, SIDC_ENEMY, None, false);
+    let enemy_ew = build_symbol(
         &mut images,
         &mut materials,
         &font_resolver,
         SIDC_ENEMY_EW,
         None,
+        false,
     );
-    let (hq, _) = app6e_material(&mut images, &mut materials, &font_resolver, SIDC_HQ, None);
+    let hq = build_symbol(&mut images, &mut materials, &font_resolver, SIDC_HQ, None, false);
     commands.insert_resource(IconSet {
         plane,
         infantry,
-        infantry_icons,
         mortar,
-        mortar_icon,
         artillery,
-        artillery_icon,
         enemy,
         enemy_ew,
         hq,

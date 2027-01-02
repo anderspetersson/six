@@ -283,7 +283,7 @@ pub fn spawn_map(
         Name::new("HQ (west)"),
         Transform::from_xyz(HQ_POS.x, hq_y, HQ_POS.z).with_scale(Vec3::new(6.8, 1.0, 6.8)),
         Mesh3d(icons.plane.clone()),
-        MeshMaterial3d(icons.hq.clone()),
+        MeshMaterial3d(icons.hq.material.clone()),
     ));
 }
 

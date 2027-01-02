@@ -102,10 +102,10 @@ pub fn hud_side_panel(
     }
     let unit_icons = UnitUiIcons {
         infantry: std::array::from_fn(|i| {
-            contexts.add_image(EguiTextureHandle::Weak(icons.infantry_icons[i].id()))
+            contexts.add_image(EguiTextureHandle::Weak(icons.infantry[i].icon_handle().id()))
         }),
-        mortar: contexts.add_image(EguiTextureHandle::Weak(icons.mortar_icon.id())),
-        artillery: contexts.add_image(EguiTextureHandle::Weak(icons.artillery_icon.id())),
+        mortar: contexts.add_image(EguiTextureHandle::Weak(icons.mortar.icon_handle().id())),
+        artillery: contexts.add_image(EguiTextureHandle::Weak(icons.artillery.icon_handle().id())),
     };
     let Ok(ctx) = contexts.ctx_mut() else {
         return;
@@ -141,10 +141,10 @@ pub fn hud_production_panel(
     }
     let unit_icons = UnitUiIcons {
         infantry: std::array::from_fn(|i| {
-            contexts.add_image(EguiTextureHandle::Weak(icons.infantry_icons[i].id()))
+            contexts.add_image(EguiTextureHandle::Weak(icons.infantry[i].icon_handle().id()))
         }),
-        mortar: contexts.add_image(EguiTextureHandle::Weak(icons.mortar_icon.id())),
-        artillery: contexts.add_image(EguiTextureHandle::Weak(icons.artillery_icon.id())),
+        mortar: contexts.add_image(EguiTextureHandle::Weak(icons.mortar.icon_handle().id())),
+        artillery: contexts.add_image(EguiTextureHandle::Weak(icons.artillery.icon_handle().id())),
     };
     let Ok(ctx) = contexts.ctx_mut() else {
         return;

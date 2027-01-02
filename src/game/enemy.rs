@@ -117,9 +117,9 @@ fn spawn_one(
         }),
         Mesh3d(icons.plane.clone()),
         MeshMaterial3d(if ew {
-            icons.enemy_ew.clone()
+            icons.enemy_ew.material.clone()
         } else {
-            icons.enemy.clone()
+            icons.enemy.material.clone()
         }),
     );
     if ew {
