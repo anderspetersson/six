@@ -374,6 +374,7 @@ pub fn resolve_combat(
     mut log: ResMut<super::EventLog>,
     research: Res<ResearchState>,
     effect_assets: Res<super::effects::EffectAssets>,
+    sounds: Res<super::audio::GameSounds>,
     terrain: Res<super::terrain::TerrainData>,
     tactical: Res<super::tactical::TacticalState>,
     mut enemies: Query<
@@ -468,6 +469,12 @@ pub fn resolve_combat(
             UnitKind::Mortar => effect_assets.tracer_mortar.clone(),
             UnitKind::Artillery => effect_assets.tracer_artillery.clone(),
         };
+        let fire_sfx = match squad.kind {
+            UnitKind::Infantry => super::audio::Sfx::FireInfantry,
+            UnitKind::Mortar => super::audio::Sfx::FireMortar,
+            UnitKind::Artillery => super::audio::Sfx::FireArtillery,
+        };
+        super::audio::play(&mut commands, &sounds, fire_sfx);
         let heavy = !matches!(squad.kind, UnitKind::Infantry);
         super::effects::spawn_muzzle_flash(
             &mut commands,
@@ -543,6 +550,7 @@ pub fn resolve_combat(
             };
             health.hp = (health.hp - enemy.attack_damage).max(0);
             enemy.attack_timer = enemy.attack_cooldown;
+            super::audio::play(&mut commands, &sounds, super::audio::Sfx::FireEnemy);
             super::effects::spawn_muzzle_flash(
                 &mut commands,
                 &effect_assets,

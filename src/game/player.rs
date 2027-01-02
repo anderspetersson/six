@@ -44,6 +44,8 @@ fn ground_point(
 /// deselects. Runs after transform propagation so the camera ray is current.
 #[allow(clippy::too_many_arguments)]
 pub fn handle_input(
+    mut commands: Commands,
+    sounds: Res<super::audio::GameSounds>,
     mut player: ResMut<PlayerState>,
     mut restart_writer: MessageWriter<super::RestartMission>,
     research: Res<ResearchState>,
@@ -101,7 +103,10 @@ pub fn handle_input(
         }
     }
     if let Some((ent, _)) = best {
-        player.selected = Some(ent);
+        if player.selected != Some(ent) {
+            player.selected = Some(ent);
+            super::audio::play(&mut commands, &sounds, super::audio::Sfx::SelectUnit);
+        }
         return;
     }
     if let Some(ent) = player.selected

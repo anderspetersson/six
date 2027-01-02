@@ -2,6 +2,7 @@
 //! Submodules: `world` (map, buildings, squads), `camera` (pan/zoom rig),
 //! `hud` (egui panels), `enemy` (enemy AI), `overlay` (comms visualization).
 
+pub mod audio;
 pub mod camera;
 pub mod economy;
 pub mod effects;
@@ -59,7 +60,8 @@ type MissionEntitiesQuery<'w, 's> = Query<'w, 's, Entity, MissionEntitiesFilter>
 
 impl Plugin for GamePlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<SimClock>()
+        app.add_plugins(audio::GameAudioPlugin)
+            .init_resource::<SimClock>()
             .init_resource::<MissionState>()
             .init_resource::<EventLog>()
             .init_resource::<player::PlayerState>()
@@ -396,35 +398,49 @@ fn handle_speed(
 
 /// Apply a `ToggleSigint` message (gated on `EW_SENSORS` research).
 fn handle_sigint_toggle(
+    mut commands: Commands,
+    sounds: Res<audio::GameSounds>,
     research: Res<research::ResearchState>,
     mut state: ResMut<sigint::SigintState>,
     mut messages: MessageReader<ToggleSigint>,
 ) {
     for _ in messages.read() {
+        let was_open = state.open;
         if research.level(research::CommsBranch::EwSensors) > 0 {
             state.open = !state.open;
         } else {
             state.open = false;
+        }
+        if !was_open && state.open {
+            audio::play(&mut commands, &sounds, audio::Sfx::DialogOpen);
         }
     }
 }
 
 /// Apply a `ToggleResearchModal` message.
 fn handle_research_toggle(
+    mut commands: Commands,
+    sounds: Res<audio::GameSounds>,
     mut research: ResMut<research::ResearchState>,
     mut economy: ResMut<economy::EconomyState>,
     mut messages: MessageReader<ToggleResearchModal>,
 ) {
     for _ in messages.read() {
+        let was_open = research.modal_open;
         research.modal_open = !research.modal_open;
         if research.modal_open {
             economy.budget_popup_open = false;
+            if !was_open {
+                audio::play(&mut commands, &sounds, audio::Sfx::DialogOpen);
+            }
         }
     }
 }
 
 /// Start research when the queue is free and the research budget can cover it.
 fn handle_buy_research(
+    mut commands: Commands,
+    sounds: Res<audio::GameSounds>,
     mut research: ResMut<research::ResearchState>,
     mut economy: ResMut<economy::EconomyState>,
     mut log: ResMut<EventLog>,
@@ -435,6 +451,7 @@ fn handle_buy_research(
             ResearchPurchase::Comms(branch) => {
                 if research.start_comms_research(branch, &mut economy.research_funds) {
                     let level = research.level(branch);
+                    audio::play(&mut commands, &sounds, audio::Sfx::ResearchStart);
                     log.push(format!(
                         "Research started: {} level {}",
                         branch.label(),
@@ -444,6 +461,7 @@ fn handle_buy_research(
             }
             ResearchPurchase::Service => {
                 if research.start_service_research(&mut economy.research_funds) {
+                    audio::play(&mut commands, &sounds, audio::Sfx::ResearchStart);
                     log.push(format!(
                         "Research started: {}",
                         research::SERVICES[research.services as usize]
@@ -452,6 +470,7 @@ fn handle_buy_research(
             }
             ResearchPurchase::Binoculars => {
                 if research.start_binoculars_research(&mut economy.research_funds) {
+                    audio::play(&mut commands, &sounds, audio::Sfx::ResearchStart);
                     log.push(format!(
                         "Research started: Binoculars level {}",
                         research.binoculars + 1
@@ -464,6 +483,8 @@ fn handle_buy_research(
 
 /// Start a unit build when production funds and the production slot are available.
 fn handle_buy_unit(
+    mut commands: Commands,
+    sounds: Res<audio::GameSounds>,
     mut economy: ResMut<economy::EconomyState>,
     mut log: ResMut<EventLog>,
     mut messages: MessageReader<BuyUnit>,
@@ -481,6 +502,7 @@ fn handle_buy_unit(
             kind: request.0,
             remaining_seconds: economy::UNIT_BUILD_TIME,
         });
+        audio::play(&mut commands, &sounds, audio::Sfx::ProduceUnit);
         log.push(format!(
             "{} ordered — deploying in {:.0}s",
             request.0.label(),
@@ -499,25 +521,36 @@ fn handle_budget_split(
 }
 
 fn handle_budget_popup_toggle(
+    mut commands: Commands,
+    sounds: Res<audio::GameSounds>,
     mut economy: ResMut<economy::EconomyState>,
     mut research: ResMut<research::ResearchState>,
     mut messages: MessageReader<ToggleBudgetPopup>,
 ) {
     for _ in messages.read() {
+        let was_open = economy.budget_popup_open;
         economy.budget_popup_open = !economy.budget_popup_open;
         if economy.budget_popup_open {
             research.modal_open = false;
+            if !was_open {
+                audio::play(&mut commands, &sounds, audio::Sfx::DialogOpen);
+            }
         }
     }
 }
 
 /// Apply a `SelectSquad` message.
 fn handle_select(
+    mut commands: Commands,
+    sounds: Res<audio::GameSounds>,
     mut player: ResMut<player::PlayerState>,
     mut messages: MessageReader<SelectSquad>,
 ) {
     for selection in messages.read() {
-        player.selected = Some(selection.0);
+        if player.selected != Some(selection.0) {
+            player.selected = Some(selection.0);
+            audio::play(&mut commands, &sounds, audio::Sfx::SelectUnit);
+        }
     }
 }
 
@@ -535,6 +568,8 @@ fn toggle_simulation_pause(
 /// Escape closes an open research modal first; otherwise it toggles the
 /// pause menu while a mission is active.
 fn handle_escape_menu(
+    mut commands: Commands,
+    sounds: Res<audio::GameSounds>,
     mut keyboard: ResMut<ButtonInput<KeyCode>>,
     research: Res<research::ResearchState>,
     mut economy: ResMut<economy::EconomyState>,
@@ -553,7 +588,10 @@ fn handle_escape_menu(
         return;
     }
     match screen.get() {
-        GameScreen::Playing => next_screen.set(GameScreen::Paused),
+        GameScreen::Playing => {
+            next_screen.set(GameScreen::Paused);
+            audio::play(&mut commands, &sounds, audio::Sfx::DialogOpen);
+        }
         GameScreen::Paused => next_screen.set(GameScreen::Playing),
         GameScreen::MainMenu => {}
     }

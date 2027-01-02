@@ -96,15 +96,21 @@ pub fn detect_emitters(
 }
 
 pub fn toggle_sigint_view(
+    mut commands: Commands,
+    sounds: Res<super::audio::GameSounds>,
     keyboard: Res<ButtonInput<KeyCode>>,
     research: Res<ResearchState>,
     mut state: ResMut<SigintState>,
 ) {
     if keyboard.just_pressed(KeyCode::KeyV) {
+        let was_open = state.open;
         if research.level(CommsBranch::EwSensors) > 0 {
             state.open = !state.open;
         } else {
             state.open = false;
+        }
+        if !was_open && state.open {
+            super::audio::play(&mut commands, &sounds, super::audio::Sfx::DialogOpen);
         }
     }
 }
@@ -238,6 +244,7 @@ mod tests {
         world.insert_resource(keys);
         world.init_resource::<ResearchState>();
         world.init_resource::<SigintState>();
+        world.init_resource::<super::super::audio::GameSounds>();
 
         let mut schedule = Schedule::default();
         schedule.add_systems(toggle_sigint_view);

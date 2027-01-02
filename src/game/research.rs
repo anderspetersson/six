@@ -378,14 +378,20 @@ pub fn advance_research(mut research: ResMut<ResearchState>, mut log: ResMut<sup
 /// When `Esc` closes the modal, `clear_just_pressed` consumes it so the
 /// pause-menu handler does not also open the pause screen.
 pub fn toggle_research_modal(
+    mut commands: Commands,
+    sounds: Res<super::audio::GameSounds>,
     mut keyboard: ResMut<ButtonInput<KeyCode>>,
     mut research: ResMut<ResearchState>,
     mut economy: ResMut<super::economy::EconomyState>,
 ) {
     if keyboard.just_pressed(KeyCode::KeyT) {
+        let was_open = research.modal_open;
         research.modal_open = !research.modal_open;
         if research.modal_open {
             economy.budget_popup_open = false;
+            if !was_open {
+                super::audio::play(&mut commands, &sounds, super::audio::Sfx::DialogOpen);
+            }
         }
     } else if keyboard.just_pressed(KeyCode::Escape) && research.modal_open {
         research.modal_open = false;
