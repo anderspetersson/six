@@ -19,7 +19,7 @@
 
 use super::enemy::{Enemy, JAM_RADIUS};
 use super::research::ResearchState;
-use super::world::{Dead, Faction, HQNode, Health, Jammer, Sensor, Squad, UnitKind};
+use super::world::{Dead, Faction, HQNode, Health, Sensor, Squad, UnitKind};
 use bevy::prelude::*;
 
 /// Snapshot of one live squad, taken once per tick.
@@ -54,8 +54,6 @@ pub struct TacticalState {
     pub enemies: Vec<EnemySnapshot>,
     /// Positions of live sensor-capable units (`With<Sensor>`).
     pub sensor_positions: Vec<(Entity, Vec3)>,
-    /// Positions of live EW units (`With<Jammer>`).
-    pub jammer_positions: Vec<Vec3>,
     pub hq_positions: Vec<Vec3>,
     pub link_range: f32,
     /// VHF, UHF, or HF frequency-hopping research reduces the effective
@@ -95,14 +93,16 @@ impl TacticalState {
     }
 
     /// Whether `pos` is inside an effective EW comms-disruption field.
+    /// Jammer positions are derived from the enemy snapshot (`ew`).
     pub fn jammed(&self, pos: Vec3) -> bool {
         let radius = self.effective_jam_radius();
         if radius <= 0.0 {
             return false;
         }
-        self.jammer_positions
+        self.enemies
             .iter()
-            .any(|jp| pos.distance(*jp) <= radius)
+            .filter(|e| e.ew)
+            .any(|e| pos.distance(e.position) <= radius)
     }
 
     /// Whether a comms link crosses an effective EW jamming field.
@@ -111,15 +111,15 @@ impl TacticalState {
         if radius <= 0.0 {
             return false;
         }
-        self.jammer_positions.iter().any(|jammer| {
+        self.enemies.iter().filter(|e| e.ew).any(|jammer| {
             let segment = b - a;
             let length_squared = segment.length_squared();
             let t = if length_squared > 0.0 {
-                ((*jammer - a).dot(segment) / length_squared).clamp(0.0, 1.0)
+                ((jammer.position - a).dot(segment) / length_squared).clamp(0.0, 1.0)
             } else {
                 0.0
             };
-            a.lerp(b, t).distance_squared(*jammer) <= radius * radius
+            a.lerp(b, t).distance_squared(jammer.position) <= radius * radius
         })
     }
 
@@ -208,7 +208,6 @@ pub fn compute_tactical_state(
     squads: Query<(Entity, &Squad, &Health, &Transform), Without<Dead>>,
     sensors: Query<(Entity, &Transform), (With<Sensor>, Without<Dead>)>,
     enemies: Query<(Entity, &Enemy, &Health, &Transform), Without<Dead>>,
-    jammers: Query<&Transform, (With<Jammer>, Without<Dead>)>,
     hqs: Query<(&HQNode, &Transform)>,
 ) {
     *state = TacticalState {
@@ -240,7 +239,6 @@ pub fn compute_tactical_state(
             .iter()
             .map(|(ent, t)| (ent, t.translation))
             .collect(),
-        jammer_positions: jammers.iter().map(|t| t.translation).collect(),
         hq_positions: hqs.iter().map(|(_, t)| t.translation).collect(),
         link_range: research.link_range(),
         jam_resistant: research.jam_resistant(),
@@ -301,9 +299,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn jammed_uses_jammer_positions() {
+    fn jammed_uses_ew_enemies() {
         let state = TacticalState {
-            jammer_positions: vec![Vec3::new(10.0, 0.0, 0.0)],
+            enemies: vec![EnemySnapshot {
+                entity: Entity::from_raw_u32(1).expect("test entity"),
+                hp: 12,
+                max_hp: 12,
+                position: Vec3::new(10.0, 0.0, 0.0),
+                ew: true,
+                wave: 1,
+            }],
             ..Default::default()
         };
         assert!(state.jammed(Vec3::new(15.0, 0.0, 0.0))); // 5 <= JAM_RADIUS

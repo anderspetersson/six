@@ -1,6 +1,6 @@
 //! Player control: click a squad to select it, click the ground to move it.
-//! Selection uses a camera ray (viewport_to_world) against the y=0 plane,
-//! so clicks land where the player points even at an angle.
+//! Clicks are raycast against the generated heightfield, so they land
+//! where the player points even at an angle.
 
 use super::TICK_DELTA_SECONDS;
 use super::research::ResearchState;
@@ -12,17 +12,6 @@ use bevy::window::PrimaryWindow;
 #[derive(Resource, Default)]
 pub struct PlayerState {
     pub selected: Option<Entity>,
-}
-
-/// Pure helper: one step toward `target`, capped by `step`. Returns the new pos.
-/// Also used by tests.
-pub fn step_toward(from: Vec3, target: Vec3, step: f32) -> Vec3 {
-    let delta = target - from;
-    let dist = delta.length();
-    if dist <= step || dist == 0.0 {
-        return target;
-    }
-    from + delta / dist * step
 }
 
 /// XZ-only version of `step_toward`: moves in the ground plane and
@@ -177,13 +166,13 @@ pub fn move_squads(
 mod tests {
     use super::*;
     #[test]
-    fn step_toward_caps_and_arrives() {
+    fn step_toward_xz_caps_and_arrives() {
         assert_eq!(
-            step_toward(Vec3::ZERO, Vec3::new(3.0, 0.0, 0.0), 1.0),
+            step_toward_xz(Vec3::ZERO, Vec3::new(3.0, 0.0, 0.0), 1.0),
             Vec3::new(1.0, 0.0, 0.0)
         );
         assert_eq!(
-            step_toward(Vec3::ZERO, Vec3::new(1.0, 0.0, 0.0), 5.0),
+            step_toward_xz(Vec3::ZERO, Vec3::new(1.0, 0.0, 0.0), 5.0),
             Vec3::new(1.0, 0.0, 0.0)
         );
     }

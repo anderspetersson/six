@@ -34,6 +34,21 @@ use super::{
 const TOP_BAR_CONTROL_HEIGHT: f32 = 28.0;
 const RESEARCH_MODAL_CONTENT_MIN_HEIGHT: f32 = 460.0;
 
+/// Build the shared HUD `Ui`: applied theme and a full-viewport builder.
+/// Returns `None` when the egui context is unavailable.
+fn hud_ui(contexts: &mut EguiContexts) -> Option<egui::Ui> {
+    let Ok(ctx) = contexts.ctx_mut() else {
+        return None;
+    };
+    theme::apply_theme(ctx);
+    let viewport = ctx.viewport_rect();
+    Some(egui::Ui::new(
+        ctx.clone(),
+        "main".into(),
+        UiBuilder::new().max_rect(viewport),
+    ))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn hud_top_bar(
     mut contexts: EguiContexts,
@@ -58,16 +73,9 @@ pub fn hud_top_bar(
     // squad selection — goes through a `MessageWriter`, never a
     // `ResMut` on gameplay resources. Split into three sub-systems
     // so each stays within Bevy's 16-parameter cap.
-    let Ok(ctx) = contexts.ctx_mut() else {
+    let Some(mut ui) = hud_ui(&mut contexts) else {
         return;
     };
-    theme::apply_theme(ctx);
-    let viewport = ctx.viewport_rect();
-    let mut ui = egui::Ui::new(
-        ctx.clone(),
-        "main".into(),
-        UiBuilder::new().max_rect(viewport),
-    );
     draw_top_bar(
         &mut ui,
         screen.get(),
@@ -107,16 +115,9 @@ pub fn hud_side_panel(
         mortar: contexts.add_image(EguiTextureHandle::Weak(icons.mortar.icon_handle().id())),
         artillery: contexts.add_image(EguiTextureHandle::Weak(icons.artillery.icon_handle().id())),
     };
-    let Ok(ctx) = contexts.ctx_mut() else {
+    let Some(ui) = hud_ui(&mut contexts) else {
         return;
     };
-    theme::apply_theme(ctx);
-    let viewport = ctx.viewport_rect();
-    let ui = egui::Ui::new(
-        ctx.clone(),
-        "main".into(),
-        UiBuilder::new().max_rect(viewport),
-    );
     draw_unit_rail(
         &ui,
         &player,
@@ -146,15 +147,10 @@ pub fn hud_production_panel(
         mortar: contexts.add_image(EguiTextureHandle::Weak(icons.mortar.icon_handle().id())),
         artillery: contexts.add_image(EguiTextureHandle::Weak(icons.artillery.icon_handle().id())),
     };
-    let Ok(ctx) = contexts.ctx_mut() else {
+    let Some(ui) = hud_ui(&mut contexts) else {
         return;
     };
-    let viewport = ctx.viewport_rect();
-    let ui = egui::Ui::new(
-        ctx.clone(),
-        "main".into(),
-        UiBuilder::new().max_rect(viewport),
-    );
+    let viewport = ui.ctx().viewport_rect();
     egui::Area::new(egui::Id::new("unit_production"))
         .anchor(Align2::RIGHT_TOP, [-12.0, 54.0])
         .order(egui::Order::Middle)
@@ -218,20 +214,14 @@ pub fn hud_panels(
     status: Res<State<MissionStatus>>,
     mut exit_writer: MessageWriter<AppExit>,
 ) {
-    let Ok(ctx) = contexts.ctx_mut() else {
+    let Some(ui) = hud_ui(&mut contexts) else {
         return;
     };
-    theme::apply_theme(ctx);
-    let viewport = ctx.viewport_rect();
-    let ui = egui::Ui::new(
-        ctx.clone(),
-        "main".into(),
-        UiBuilder::new().max_rect(viewport),
-    );
+    let viewport = ui.ctx().viewport_rect();
 
     if *screen.get() == GameScreen::MainMenu {
         draw_game_menu(
-            ctx,
+            ui.ctx(),
             &ui,
             GameScreen::MainMenu,
             &mut map_selection,
@@ -266,7 +256,7 @@ pub fn hud_panels(
     // with a dimmed backdrop. Ground clicks are blocked while open.
     if research.modal_open {
         let modal_w = (viewport.width() - 48.0).clamp(520.0, 800.0);
-        theme::modal_backdrop(ctx, "research_backdrop", egui::Order::Middle);
+        theme::modal_backdrop(ui.ctx(), "research_backdrop", egui::Order::Middle);
         egui::Area::new(egui::Id::new("research_modal"))
             .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
             .constrain_to(viewport)
@@ -287,12 +277,12 @@ pub fn hud_panels(
 
     // Mission outcome overlay.
     if *status.get() != MissionStatus::InProgress {
-        draw_outcome_modal(ctx, &ui, &mission, &economy, &status, &mut restart_writer);
+        draw_outcome_modal(ui.ctx(), &ui, &mission, &economy, &status, &mut restart_writer);
     }
 
     if *screen.get() != GameScreen::Playing {
         draw_game_menu(
-            ctx,
+            ui.ctx(),
             &ui,
             *screen.get(),
             &mut map_selection,

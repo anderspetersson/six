@@ -553,6 +553,32 @@ fn handle_escape_menu(
     }
 }
 
+/// Reset every mission-scoped resource to its default. The single
+/// enumeration of mission state, so a new resource is reset here
+/// (and nowhere else).
+#[allow(clippy::too_many_arguments)]
+fn reset_mission_state(
+    clock: &mut SimClock,
+    mission: &mut MissionState,
+    research: &mut research::ResearchState,
+    economy: &mut economy::EconomyState,
+    wave: &mut enemy::WaveState,
+    player: &mut player::PlayerState,
+    sigint: &mut sigint::SigintState,
+    roster: &mut tactical::RosterState,
+    log: &mut EventLog,
+) {
+    *clock = SimClock::default();
+    *mission = MissionState::default();
+    *research = research::ResearchState::default();
+    *economy = economy::EconomyState::default();
+    *wave = enemy::WaveState::default();
+    *player = player::PlayerState::default();
+    *sigint = sigint::SigintState::default();
+    *roster = tactical::RosterState::default();
+    log.entries.clear();
+}
+
 /// Restart the mission from scratch (R key or HUD button).
 /// Reads `RestartMission` messages and resets the mission state; a
 /// pending `NextState` of `InProgress` restores the simulation gate.
@@ -583,15 +609,17 @@ fn restart_mission(
     }
     // Drain all queued requests; a single restart is enough.
     messages.clear();
-    *clock = SimClock::default();
-    *mission = MissionState::default();
-    *research = research::ResearchState::default();
-    *economy = economy::EconomyState::default();
-    *wave = enemy::WaveState::default();
-    *player = player::PlayerState::default();
-    *sigint = sigint::SigintState::default();
-    *roster = tactical::RosterState::default();
-    log.entries.clear();
+    reset_mission_state(
+        &mut clock,
+        &mut mission,
+        &mut research,
+        &mut economy,
+        &mut wave,
+        &mut player,
+        &mut sigint,
+        &mut roster,
+        &mut log,
+    );
     log.push("Mission restarted — Wave 1 incoming".into());
     next_state.set_if_different(MissionStatus::InProgress);
     for ent in mission_entities.iter() {

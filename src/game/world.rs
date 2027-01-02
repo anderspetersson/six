@@ -23,11 +23,6 @@ pub enum UnitKind {
 }
 
 impl UnitKind {
-    /// Whether this unit carries sensors for enemy contacts and SIGINT.
-    pub fn has_sensors(self) -> bool {
-        true
-    }
-
     pub fn label(self) -> &'static str {
         match self {
             Self::Infantry => "Infantry",
@@ -43,13 +38,20 @@ impl UnitKind {
         }
     }
 
-    pub fn attack_range(self, research: &super::research::ResearchState) -> f32 {
-        let bonus = research.squad_attack_range() - 6.0;
+    /// Base attack range before research bonuses (GDD §5).
+    pub fn base_attack_range(self) -> f32 {
         match self {
-            Self::Infantry => research.squad_attack_range(),
-            Self::Mortar => 28.0 + bonus,
-            Self::Artillery => 55.0 + bonus,
+            Self::Infantry => 6.0,
+            Self::Mortar => 28.0,
+            Self::Artillery => 55.0,
         }
+    }
+
+    /// Attack range: the per-kind base plus the research bonus above the
+    /// infantry base (Satcom / Plans).
+    pub fn attack_range(self, research: &super::research::ResearchState) -> f32 {
+        self.base_attack_range()
+            + (research.squad_attack_range() - Self::Infantry.base_attack_range())
     }
 
     pub fn damage(self, research: &super::research::ResearchState) -> i32 {
@@ -363,12 +365,8 @@ mod tests {
     }
 
     #[test]
-    fn all_friendly_units_have_sensors_and_indirect_fire_is_heavier() {
+    fn indirect_fire_is_heavier() {
         let r = super::super::research::ResearchState::default();
-        assert!(UnitKind::Infantry.has_sensors());
-        assert!(UnitKind::Mortar.has_sensors());
-        assert!(UnitKind::Artillery.has_sensors());
-
         let contact = Vec3::new(25.0, 0.0, 0.0);
         let enemy = Vec3::new(30.0, 0.0, 0.0);
         assert_eq!(
