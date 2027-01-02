@@ -57,7 +57,7 @@ pub struct TacticalState {
     pub hq_positions: Vec<Vec3>,
     pub link_range: f32,
     /// VHF, UHF, or HF frequency-hopping research reduces the effective
-    /// jamming radius; level 2 removes it.
+    /// jamming radius; fast frequency hopping (VHF/HF level 3) removes it.
     pub jam_resistant: bool,
     pub jam_immune: bool,
     pub sensor_range: f32,
@@ -146,19 +146,22 @@ impl TacticalState {
 
     /// Whether `pos` is within link range of any sensor-capable unit.
     pub fn linked(&self, pos: Vec3) -> bool {
-        self.sensor_positions
-            .iter()
-            .any(|(_, sp)| pos.distance(*sp) <= self.link_range && !self.link_jammed(pos, *sp))
+        self.link_range > 0.0
+            && self
+                .sensor_positions
+                .iter()
+                .any(|(_, sp)| pos.distance(*sp) <= self.link_range && !self.link_jammed(pos, *sp))
     }
 
     /// Whether a live sensor other than `excluded` is within link range of
     /// `pos`. The selected unit's own sensor does not count as a shared link.
     pub fn linked_sensor(&self, excluded: Entity, pos: Vec3) -> bool {
-        self.sensor_positions.iter().any(|(entity, sensor_pos)| {
-            *entity != excluded
-                && pos.distance(*sensor_pos) <= self.link_range
-                && !self.link_jammed(pos, *sensor_pos)
-        })
+        self.link_range > 0.0
+            && self.sensor_positions.iter().any(|(entity, sensor_pos)| {
+                *entity != excluded
+                    && pos.distance(*sensor_pos) <= self.link_range
+                    && !self.link_jammed(pos, *sensor_pos)
+            })
     }
 
     /// Number of live EW (jammer) enemies.
@@ -348,5 +351,13 @@ mod tests {
         };
         assert!(state.linked(Vec3::new(10.0, 0.0, 0.0)));
         assert!(!state.linked(Vec3::new(30.0, 0.0, 0.0)));
+
+        let unequipped = TacticalState {
+            link_range: 0.0,
+            sensor_positions: state.sensor_positions.clone(),
+            ..Default::default()
+        };
+        assert!(!unequipped.linked(Vec3::ZERO));
+        assert!(!unequipped.linked_sensor(Entity::from_raw_u32(2).expect("test entity"), Vec3::ZERO));
     }
 }

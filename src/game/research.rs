@@ -120,18 +120,58 @@ impl CommsBranch {
 /// The canonical wording; the HUD's short variants are derived from it.
 pub fn branch_effect(branch: CommsBranch, level: u8) -> &'static str {
     match branch {
-        CommsBranch::Vhf if level == 1 => "+4 link range",
-        CommsBranch::Vhf if level == 2 => "+4 link range · frequency hopping halves jamming",
-        CommsBranch::Vhf if level >= 3 => "+4 link range · frequency hopping prevents jamming",
-        CommsBranch::Vhf => "+4 link range",
-        CommsBranch::Uhf if level == 1 => "+0.24 squad speed",
-        CommsBranch::Uhf if level == 2 => "+0.24 squad speed · frequency hopping halves jamming",
-        CommsBranch::Uhf if level >= 3 => "+0.24 squad speed · frequency hopping prevents jamming",
-        CommsBranch::Uhf => "+0.24 squad speed",
-        CommsBranch::Hf => "frequency hopping protects comms from jamming (Lv2: immune)",
-        CommsBranch::Satcom => "+1.2 attack range, +1 damage",
-        CommsBranch::Lte => "+6 comms range (sensor sharing)",
+        CommsBranch::Vhf if level == 1 => "Range 10",
+        CommsBranch::Vhf if level == 2 => "Range 12 · frequency hopping halves jamming",
+        CommsBranch::Vhf if level >= 3 => "Range 12 · frequency hopping prevents jamming",
+        CommsBranch::Vhf => "Range 10",
+        CommsBranch::Uhf if level == 1 => "Range 2",
+        CommsBranch::Uhf if level == 2 => "Range 3",
+        CommsBranch::Uhf if level >= 3 => "Range 4 · frequency hopping halves jamming",
+        CommsBranch::Uhf => "Range 2",
+        CommsBranch::Hf if level == 1 => "Range 100",
+        CommsBranch::Hf if level == 2 => "Range 100 · frequency hopping halves jamming",
+        CommsBranch::Hf if level >= 3 => "Range 100 · frequency hopping prevents jamming",
+        CommsBranch::Hf => "Range 100",
+        CommsBranch::Satcom if level == 1 => "Range 100",
+        CommsBranch::Satcom if level == 2 => "Range 120",
+        CommsBranch::Satcom if level >= 3 => "Range 140",
+        CommsBranch::Satcom => "Range 100",
+        CommsBranch::Lte if level == 1 => "Range 50",
+        CommsBranch::Lte if level == 2 => "Range 60",
+        CommsBranch::Lte if level >= 3 => "Range 70",
+        CommsBranch::Lte => "Range 50",
         CommsBranch::EwSensors => "+6 sensor range (SIGINT view)",
+    }
+}
+
+/// Communication device branches (excluding EW Sensors, which is a sensor).
+const COMMS_DEVICES: [CommsBranch; 5] = [
+    CommsBranch::Vhf,
+    CommsBranch::Uhf,
+    CommsBranch::Hf,
+    CommsBranch::Satcom,
+    CommsBranch::Lte,
+];
+
+/// Absolute comms link range for one branch at `level` (0 when unresearched).
+pub fn branch_link_range(branch: CommsBranch, level: u8) -> f32 {
+    if level == 0 {
+        return 0.0;
+    }
+    match (branch, level) {
+        (CommsBranch::Vhf, 1) => 10.0,
+        (CommsBranch::Vhf, _) => 12.0,
+        (CommsBranch::Uhf, 1) => 2.0,
+        (CommsBranch::Uhf, 2) => 3.0,
+        (CommsBranch::Uhf, _) => 4.0,
+        (CommsBranch::Hf, _) => 100.0,
+        (CommsBranch::Satcom, 1) => 100.0,
+        (CommsBranch::Satcom, 2) => 120.0,
+        (CommsBranch::Satcom, _) => 140.0,
+        (CommsBranch::Lte, 1) => 50.0,
+        (CommsBranch::Lte, 2) => 60.0,
+        (CommsBranch::Lte, _) => 70.0,
+        (CommsBranch::EwSensors, _) => 0.0,
     }
 }
 
@@ -213,41 +253,44 @@ impl ResearchState {
     pub fn level(&self, branch: CommsBranch) -> u8 {
         self.comms.get(branch.index()).copied().unwrap_or(0)
     }
-    /// How far a comms link can reach before it degrades. VHF and LTE both
-    /// widen it (LTE is a data link, so it helps more per level). This range
-    /// gates sensor sharing: a squad can only use a contact spotted by
-    /// another squad if the two are within link range. No comms upgrade
-    /// changes squad HP.
+    /// How far a comms link can reach, determined by the longest-range
+    /// researched comms device (0 when no comms device is researched). This
+    /// range gates sensor sharing: a squad can only use a contact spotted by
+    /// another squad if the two are within link range. Comms research only
+    /// affects communication (link range and anti-jam).
     pub fn link_range(&self) -> f32 {
-        18.0 + 4.0 * f32::from(self.level(CommsBranch::Vhf)) + 6.0 * f32::from(self.level(CommsBranch::Lte))
+        COMMS_DEVICES
+            .into_iter()
+            .map(|branch| branch_link_range(branch, self.level(branch)))
+            .fold(0.0, f32::max)
     }
-    /// Nominal squad movement bonus (UHF + Digital ISR), applied through the scaled tick delta.
+    /// Nominal squad movement bonus (Digital ISR), applied through the scaled tick delta.
     pub fn squad_speed_bonus(&self) -> f32 {
-        1.2 * f32::from(self.level(CommsBranch::Uhf)) + if self.services >= 5 { 1.0 } else { 0.0 }
+        if self.services >= 5 { 1.0 } else { 0.0 }
     }
-    /// How far squads can fire (Satcom + Plans).
+    /// How far squads can fire (Plans).
     pub fn squad_attack_range(&self) -> f32 {
-        6.0 + 1.2 * f32::from(self.level(CommsBranch::Satcom)) + if self.services >= 3 { 1.0 } else { 0.0 }
+        6.0 + if self.services >= 3 { 1.0 } else { 0.0 }
     }
-    /// Base damage per squad shot (Satcom + Digital Fires / ISR).
+    /// Base damage per squad shot (Digital Fires / ISR).
     pub fn squad_damage(&self) -> i32 {
-        2 + i32::from(self.level(CommsBranch::Satcom))
-            + if self.services >= 4 { 1 } else { 0 }
-            + if self.services >= 5 { 1 } else { 0 }
+        2 + if self.services >= 4 { 1 } else { 0 } + if self.services >= 5 { 1 } else { 0 }
     }
     /// Fire interval in seconds (Digital Fires speeds it up).
     pub fn attack_cooldown(&self) -> f32 {
         if self.services >= 4 { 1.1 } else { 1.6 }
     }
-    /// HF level 1 or VHF/UHF level 2 frequency hopping halves the radius in
+    /// Frequency hopping (VHF Lv2, UHF Lv3, or HF Lv2) halves the radius in
     /// which enemy EW disrupts comms.
     pub fn jam_resistant(&self) -> bool {
-        self.level(CommsBranch::Hf) >= 1 || self.level(CommsBranch::Vhf) >= 2 || self.level(CommsBranch::Uhf) >= 2
+        self.level(CommsBranch::Vhf) >= 2
+            || self.level(CommsBranch::Uhf) >= 3
+            || self.level(CommsBranch::Hf) >= 2
     }
-    /// HF level 2 or VHF/UHF level 3 frequency hopping makes friendly comms
-    /// immune to enemy EW disruption.
+    /// Fast frequency hopping (VHF Lv3 or HF Lv3) makes friendly comms immune
+    /// to enemy EW disruption.
     pub fn jam_immune(&self) -> bool {
-        self.level(CommsBranch::Hf) >= 2 || self.level(CommsBranch::Vhf) >= 3 || self.level(CommsBranch::Uhf) >= 3
+        self.level(CommsBranch::Vhf) >= 3 || self.level(CommsBranch::Hf) >= 3
     }
     /// How far a squad's EW sensor can detect an emitter (issue #1).
     /// 0 without EW Sensors; +6 per level (6 / 12 / 18). Detection beyond
@@ -279,7 +322,7 @@ impl ResearchState {
     /// researched comms branches other than EW Sensors (a sensor, not a
     /// comms device). Unresearched branches are not equipped.
     pub fn communication_devices(&self) -> Vec<String> {
-        [CommsBranch::Vhf, CommsBranch::Uhf, CommsBranch::Hf, CommsBranch::Satcom, CommsBranch::Lte]
+        COMMS_DEVICES
             .into_iter()
             .filter_map(|branch| {
                 let level = self.level(branch);
@@ -395,55 +438,80 @@ mod tests {
     #[test]
     fn base_stats() {
         let r = ResearchState::default();
-        assert_eq!(r.link_range(), 18.0);
+        assert_eq!(r.link_range(), 0.0);
+        assert_eq!(r.squad_speed_bonus(), 0.0);
         assert_eq!(r.squad_attack_range(), 6.0);
         assert_eq!(r.squad_damage(), 2);
         assert_eq!(r.attack_cooldown(), 1.6);
         assert!(!r.jam_resistant());
+        assert!(!r.jam_immune());
     }
 
     #[test]
-    fn vhf_widens_links_and_satcom_improves_fire() {
+    fn comms_branches_match_range_and_anti_jam_tree() {
+        let cases = [
+            (
+                CommsBranch::Vhf,
+                [(10.0, false, false), (12.0, true, false), (12.0, true, true)],
+            ),
+            (
+                CommsBranch::Uhf,
+                [(2.0, false, false), (3.0, false, false), (4.0, true, false)],
+            ),
+            (
+                CommsBranch::Hf,
+                [
+                    (100.0, false, false),
+                    (100.0, true, false),
+                    (100.0, true, true),
+                ],
+            ),
+            (
+                CommsBranch::Satcom,
+                [
+                    (100.0, false, false),
+                    (120.0, false, false),
+                    (140.0, false, false),
+                ],
+            ),
+            (
+                CommsBranch::Lte,
+                [
+                    (50.0, false, false),
+                    (60.0, false, false),
+                    (70.0, false, false),
+                ],
+            ),
+        ];
+
+        for (branch, expected_levels) in cases {
+            let mut r = ResearchState::default();
+            let mut funds = 500.0;
+            for (expected_range, expected_resistant, expected_immune) in expected_levels {
+                research_comms(&mut r, &mut funds, branch);
+                assert_eq!(r.link_range(), expected_range, "{branch:?}");
+                assert_eq!(r.jam_resistant(), expected_resistant, "{branch:?}");
+                assert_eq!(r.jam_immune(), expected_immune, "{branch:?}");
+                // Comms research must only affect communication stats.
+                assert_eq!(r.squad_speed_bonus(), 0.0, "{branch:?}");
+                assert_eq!(r.squad_attack_range(), 6.0, "{branch:?}");
+                assert_eq!(r.squad_damage(), 2, "{branch:?}");
+                assert_eq!(r.attack_cooldown(), 1.6, "{branch:?}");
+                assert_eq!(r.sensor_range(), 0.0, "{branch:?}");
+            }
+        }
+
+        // Multiple comms devices use the longest available link range.
         let mut r = ResearchState::default();
-        let mut funds = 100.0;
+        let mut funds = 500.0;
+        research_comms(&mut r, &mut funds, CommsBranch::Uhf);
+        assert_eq!(r.link_range(), 2.0);
         research_comms(&mut r, &mut funds, CommsBranch::Vhf);
+        assert_eq!(r.link_range(), 10.0);
+        research_comms(&mut r, &mut funds, CommsBranch::Lte);
+        assert_eq!(r.link_range(), 50.0);
         research_comms(&mut r, &mut funds, CommsBranch::Satcom);
-        assert_eq!(r.link_range(), 22.0);
-        assert!((r.squad_attack_range() - 7.2).abs() < 1e-6);
-        assert_eq!(r.squad_damage(), 3);
-    }
-
-    #[test]
-    fn lte_widens_comms_range() {
-        // LTE is a communications upgrade: it widens link range so sensor
-        // contacts can be shared farther. It must not touch squad HP (there
-        // is no HP bonus to assert — link_range is the only LTE effect).
-        let mut r = ResearchState::default();
-        let mut funds = 200.0;
-        research_comms(&mut r, &mut funds, CommsBranch::Lte);
-        assert_eq!(r.link_range(), 24.0);
-        research_comms(&mut r, &mut funds, CommsBranch::Lte);
-        research_comms(&mut r, &mut funds, CommsBranch::Lte);
-        assert_eq!(r.link_range(), 36.0);
-        // VHF and LTE stack.
-        let mut r = ResearchState::default();
-        let mut funds = 100.0;
-        research_comms(&mut r, &mut funds, CommsBranch::Vhf);
-        research_comms(&mut r, &mut funds, CommsBranch::Lte);
-        assert_eq!(r.link_range(), 28.0);
-    }
-
-    #[test]
-    fn hf_jam_resistance_steps() {
-        let mut r = ResearchState::default();
-        let mut funds = 100.0;
-        assert!(!r.jam_resistant());
-        assert!(!r.jam_immune());
-        research_comms(&mut r, &mut funds, CommsBranch::Hf);
-        assert!(r.jam_resistant()); // Lv1 reduces comms disruption.
-        assert!(!r.jam_immune());
-        research_comms(&mut r, &mut funds, CommsBranch::Hf);
-        assert!(r.jam_immune()); // Lv2 prevents comms disruption.
+        assert_eq!(r.link_range(), 100.0);
     }
 
     #[test]
@@ -461,7 +529,7 @@ mod tests {
         research_comms(&mut r, &mut funds, CommsBranch::EwSensors);
         assert_eq!(r.sensor_range(), 18.0);
         // EW Sensors do not touch link range or fire stats.
-        assert_eq!(r.link_range(), 18.0);
+        assert_eq!(r.link_range(), 0.0);
         assert_eq!(r.squad_attack_range(), 6.0);
         assert_eq!(r.squad_damage(), 2);
     }

@@ -48,7 +48,7 @@ impl UnitKind {
     }
 
     /// Attack range: the per-kind base plus the research bonus above the
-    /// infantry base (Satcom / Plans).
+    /// infantry base (Plans).
     pub fn attack_range(self, research: &super::research::ResearchState) -> f32 {
         self.base_attack_range()
             + (research.squad_attack_range() - Self::Infantry.base_attack_range())

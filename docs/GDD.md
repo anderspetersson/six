@@ -127,21 +127,20 @@ Research is **global**: buying a node raises the level for the whole battalion a
 
 | Level | VHF | UHF | HF | Satcom | LTE |
 |---|---|---|---|---|---|
-| 1 | Old VHF | Old UHF | Old HF | GEO | 3G |
-| 2 | New VHF | New UHF | New HF | LEO | 3.5G |
-| 3 | New VHF with relay | Mesh UHF | HF with ALE | Star LEO  | 4G |
+| 1 ($20) | Old VHF — Range 10 | Old UHF — Range 2 | Old HF — Range 100 | GEO — Range 100 | 3G — Range 50 |
+| 2 ($45) | New VHF — Range 12, freq hop | New UHF — Range 3 | New HF — Range 100, freq hop | LEO — Range 120 | 3.5G — Range 60 |
+| 3 ($70) | New VHF with relay — Range 12, fast freq hop | Mesh UHF — Range 4, freq hop | HF with ALE — Range 100, fast freq hop | Star LEO — Range 140 | 4G — Range 70 |
 
-- **VHF** — comms range: +4 per level (base 18). Level 1 adds range; level 2 introduces frequency hopping, which halves the effective jamming radius; level 3 makes comms immune. Wider range = squads can share sensor contacts farther apart.
-- **LTE** — comms range: **+6 per level**. LTE is a data link, so it widens the same link range that gates sensor sharing more than VHF does. **LTE does not raise squad HP** (issue #6 removed the old HP bonus — HP is fixed at 10).
+- **freq hop** halves the effective EW jamming radius; **fast freq hop** makes comms immune to jamming.
+- **LTE** does not raise squad HP (issue #6 removed the old HP bonus — HP is fixed at 10).
 - **EW Sensors** — sensor range: **+6 per level** (6 / 12 / 18). The only branch that is not a comms range: it widens the range in which every friendly unit's sensor can detect an enemy emitter (see the SIGINT view below).
 - **Binoculars** — a two-level optical sensor upgrade that adds **+6 visual range per level** to every friendly unit (6 / 12 total). It expands enemy spotting and fog-of-war coverage without changing weapon or SIGINT range.
-- **UHF** — squad speed: +0.24 per level (movement runs at one fifth of the original pace). Level 1 adds speed; level 2 introduces frequency hopping, which halves the effective jamming radius; level 3 makes comms immune.
-- **HF** — frequency hopping protects comms from jamming: level 1 halves the effective jamming radius, and level 2 makes comms immune. The strongest available protection across VHF, UHF, and HF applies; effects do not stack. Jamming blocks sensor sharing across affected links but does not reduce a unit's weapon damage.
-- **Satcom** — attack range +1.2 and damage +1 per level.
 
-**Sensor sharing** (issue #6): every friendly unit has a sensor. Infantry can engage a contact it detects directly. A unit can also use an enemy contact detected by another friendly sensor within **comms range** (`link_range`, widened by VHF/LTE); a jammer field crossing that link blocks the shared contact. Shared contacts deal +1 damage. Sensor sharing is gated by **comms range only — not BFT**. BFT (Services Lv2) is about *friendly* positions (blue-force tracking), not enemy contacts; see issue #8 for the deferred BFT implementation.
+Communications research only affects communication (`link_range` and anti-jam). The longest researched comms device sets `link_range` (0 when none is researched), and the strongest available anti-jam protection across VHF, UHF, and HF applies; effects do not stack. Jamming blocks sensor sharing across affected links but does not reduce a unit's weapon damage.
 
-**Indirect fire — Mortar & Artillery (issues #13, #38, #42):** alongside the three mechanized infantry squads, the player commands a **Mortar** section (long range 28, high damage +3 over infantry) and a **Field Artillery** platoon (very long range 55, very high damage +6 over infantry). Every friendly unit provides sensor contacts, including other mortar and artillery units. A mortar or artillery unit can fire on a local contact within its sensor range, or use a contact from another live sensor within comms range (`link_range`, widened by VHF/LTE). In either case, the enemy must be inside the weapon's own range. Mortar and artillery shots take a few seconds to arrive at the target's position from launch; the selected unit shows `FIRING` in its detail panel until impact, where an expanding explosion marks the impact point.
+**Sensor sharing** (issue #6): every friendly unit has a sensor. Infantry can engage a contact it detects directly. A unit can also use an enemy contact detected by another friendly sensor within **comms range** (`link_range`, set by researched comms devices); a jammer field crossing that link blocks the shared contact. Shared contacts deal +1 damage. Sensor sharing is gated by **comms range only — not BFT**. BFT (Services Lv2) is about *friendly* positions (blue-force tracking), not enemy contacts; see issue #8 for the deferred BFT implementation.
+
+**Indirect fire — Mortar & Artillery (issues #13, #38, #42):** alongside the three mechanized infantry squads, the player commands a **Mortar** section (long range 28, high damage +3 over infantry) and a **Field Artillery** platoon (very long range 55, very high damage +6 over infantry). Every friendly unit provides sensor contacts, including other mortar and artillery units. A mortar or artillery unit can fire on a local contact within its sensor range, or use a contact from another live sensor within comms range (`link_range`, set by researched comms devices). In either case, the enemy must be inside the weapon's own range. Mortar and artillery shots take a few seconds to arrive at the target's position from launch; the selected unit shows `FIRING` in its detail panel until impact, where an expanding explosion marks the impact point.
 
 **SIGINT view (issue #1):** once EW Sensors is researched, pressing `V` (or the SIGINT button in the top bar) pulls up a SIGINT view: an emitter list — bearing, range, signal strength and frequency for every enemy emitter within sensor range — with a spectrum strip, and purple fan lines drawn from each detecting friendly unit to its emitters on the world. An infantry unit whose own sensor detects an enemy may engage it even beyond its weapon range.
 

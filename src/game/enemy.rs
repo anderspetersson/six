@@ -286,10 +286,10 @@ pub fn sensor_detects_enemy(sensor_pos: Vec3, enemy_pos: Vec3, sensor_range: f32
 
 /// Whether two squads are within communication range of each other, so one
 /// can share sensor information with the other. Based solely on comms
-/// range (`ResearchState::link_range`, widened by VHF and LTE) — not on
+/// range (`ResearchState::link_range`, set by researched comms devices) — not on
 /// BFT/services.
 pub fn can_share_sensor(firing_pos: Vec3, sensor_pos: Vec3, link_range: f32) -> bool {
-    firing_pos.distance(sensor_pos) <= link_range
+    link_range > 0.0 && firing_pos.distance(sensor_pos) <= link_range
 }
 
 /// Whether some *other* sensor detects `enemy_pos` and is within comms range
@@ -578,7 +578,7 @@ mod tests {
             6.0,
             18.0
         ));
-        // Wider comms range (e.g. LTE max) brings the far sensor into reach.
+        // Wider comms range (e.g. LTE) brings the far sensor into reach.
         assert!(has_shared_sensor(firing, far_enemy, &far_sensor, 6.0, 36.0));
         // A sensor that cannot detect the enemy shares nothing.
         assert!(!has_shared_sensor(

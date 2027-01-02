@@ -663,7 +663,8 @@ fn draw_unit_rail(
         .filter(|squad| squad.entity != entry.entity)
         .filter_map(|squad| {
             let distance = entry.position.distance(squad.position);
-            (distance <= tactical.link_range
+            (tactical.link_range > 0.0
+                && distance <= tactical.link_range
                 && !tactical.link_jammed(entry.position, squad.position))
             .then(|| {
                 (
@@ -682,7 +683,9 @@ fn draw_unit_rail(
             .enumerate()
             .filter_map(|(idx, pos)| {
                 let distance = entry.position.distance(*pos);
-                (distance <= tactical.link_range && !tactical.link_jammed(entry.position, *pos))
+                (tactical.link_range > 0.0
+                    && distance <= tactical.link_range
+                    && !tactical.link_jammed(entry.position, *pos))
                     .then(|| (format!("HQ {}", idx + 1), distance, *pos, false))
             }),
     );
@@ -693,19 +696,20 @@ fn draw_unit_rail(
         .iter()
         .filter(|enemy| entry.position.distance(enemy.position) <= tactical.sensor_contact_range)
         .count();
-    let jammed_peer_in_range = tactical
-        .squads
-        .iter()
-        .filter(|squad| squad.entity != entry.entity)
-        .any(|squad| {
-            entry.position.distance(squad.position) <= tactical.link_range
-                && tactical.link_jammed(entry.position, squad.position)
-        })
-        || tactical.hq_positions.iter().any(|pos| {
-            entry.position.distance(*pos) <= tactical.link_range
-                && tactical.link_jammed(entry.position, *pos)
-        });
-    let device_researched = research.comms[..5].iter().any(|level| *level > 0);
+    let jammed_peer_in_range = tactical.link_range > 0.0
+        && (tactical
+            .squads
+            .iter()
+            .filter(|squad| squad.entity != entry.entity)
+            .any(|squad| {
+                entry.position.distance(squad.position) <= tactical.link_range
+                    && tactical.link_jammed(entry.position, squad.position)
+            })
+            || tactical.hq_positions.iter().any(|pos| {
+                entry.position.distance(*pos) <= tactical.link_range
+                    && tactical.link_jammed(entry.position, *pos)
+            }));
+    let device_researched = research.link_range() > 0.0;
     let voice_device = voice_comms_device(research);
     egui::Area::new(egui::Id::new("selected_unit_detail"))
         .anchor(Align2::LEFT_TOP, [280.0, 54.0])
@@ -901,26 +905,26 @@ fn draw_unit_rail(
 /// deterministic channel choice and favors researched anti-jam capability.
 /// VHF is the baseline handset.
 fn voice_comms_device(research: &ResearchState) -> &'static str {
-    if research.jam_immune() {
-        if research.level(research::CommsBranch::Hf) >= 2 {
-            "HF"
-        } else if research.level(research::CommsBranch::Vhf) >= 3 {
-            "VHF"
-        } else {
-            "UHF"
-        }
-    } else if research.level(research::CommsBranch::Hf) >= 1 {
+    if research.level(research::CommsBranch::Hf) >= 3 {
+        "HF"
+    } else if research.level(research::CommsBranch::Vhf) >= 3 {
+        "VHF"
+    } else if research.level(research::CommsBranch::Hf) >= 2 {
         "HF"
     } else if research.level(research::CommsBranch::Vhf) >= 2 {
         "VHF"
-    } else if research.level(research::CommsBranch::Uhf) >= 2 {
+    } else if research.level(research::CommsBranch::Uhf) >= 3 {
         "UHF"
     } else if research.level(research::CommsBranch::Vhf) > 0 {
         "VHF"
     } else if research.level(research::CommsBranch::Uhf) > 0 {
         "UHF"
+    } else if research.level(research::CommsBranch::Hf) > 0 {
+        "HF"
     } else if research.level(research::CommsBranch::Satcom) > 0 {
         "SATCOM"
+    } else if research.level(research::CommsBranch::Lte) > 0 {
+        "LTE"
     } else {
         "VHF"
     }

@@ -77,10 +77,7 @@ pub enum LinkQuality {
 
 /// Quality of an available link, or `None` when it is out of range or jammed.
 pub fn link_quality(distance: f32, link_range: f32, jammed: bool) -> Option<LinkQuality> {
-    if jammed {
-        return None;
-    }
-    if distance > link_range {
+    if jammed || link_range <= 0.0 || distance > link_range {
         return None;
     }
     Some(if distance < link_range * 0.6 {
@@ -542,5 +539,6 @@ mod tests {
         ));
         assert_eq!(link_quality(20.0, 18.0, false), None);
         assert_eq!(link_quality(5.0, 18.0, true), None);
+        assert_eq!(link_quality(0.0, 0.0, false), None);
     }
 }
