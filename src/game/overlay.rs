@@ -119,6 +119,49 @@ fn terrain_ring(
     }
 }
 
+/// 0..=1 pulse value for gizmo animations, shared by the comms and
+/// SIGINT overlays.
+pub fn pulse(time: &Time) -> f32 {
+    (time.elapsed_secs() * 4.0).sin() * 0.5 + 0.5
+}
+
+/// Segmented ground-following arc from `a` to `b`, lifted above the
+/// terrain and bulging by `arc_factor * distance` (clamped to
+/// `[1.2, arc_max]`). A pulsing sphere marks the midpoint. Shared by
+/// comms links and SIGINT fan lines.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_arc(
+    gizmos: &mut Gizmos,
+    terrain: &TerrainData,
+    a: Vec3,
+    b: Vec3,
+    color: Color,
+    segments: usize,
+    arc_factor: f32,
+    arc_max: f32,
+    pulse: f32,
+) {
+    let lift = 0.55;
+    let arc_height = (a.distance(b) * arc_factor).clamp(1.2, arc_max);
+    let mut prev = Vec3::ZERO;
+    let mut mid_pt = Vec3::ZERO;
+    for i in 0..=segments {
+        let t = i as f32 / segments as f32;
+        let p = a.lerp(b, t);
+        let arc = 4.0 * t * (1.0 - t) * arc_height;
+        let y = p.y.max(terrain.surface_y(p.x, p.z) + lift) + arc;
+        let pt = Vec3::new(p.x, y, p.z);
+        if i > 0 {
+            gizmos.line(prev, pt, color);
+        }
+        if i == segments / 2 {
+            mid_pt = pt;
+        }
+        prev = pt;
+    }
+    gizmos.sphere(Isometry3d::from_translation(mid_pt), 0.35 + 0.1 * pulse, color);
+}
+
 fn draw_link(
     gizmos: &mut Gizmos,
     terrain: &TerrainData,
@@ -127,30 +170,7 @@ fn draw_link(
     quality: LinkQuality,
     pulse: f32,
 ) {
-    const SEGMENTS: usize = 10;
-    let color = color_for(quality);
-    let lift = 0.55;
-    let dist = a.distance(b);
-    let arc_height = (dist * 0.12).clamp(1.2, 4.5);
-
-    let mut prev = Vec3::ZERO;
-    let mut mid_pt = Vec3::ZERO;
-    for i in 0..=SEGMENTS {
-        let t = i as f32 / SEGMENTS as f32;
-        let p = a.lerp(b, t);
-        let arc = 4.0 * t * (1.0 - t) * arc_height;
-        let y = p.y.max(terrain.surface_y(p.x, p.z) + lift) + arc;
-        let pt = Vec3::new(p.x, y, p.z);
-        if i > 0 {
-            gizmos.line(prev, pt, color);
-        }
-        if i == SEGMENTS / 2 {
-            mid_pt = pt;
-        }
-        prev = pt;
-    }
-    let node_radius = 0.35 + 0.1 * pulse;
-    gizmos.sphere(Isometry3d::from_translation(mid_pt), node_radius, color);
+    draw_arc(gizmos, terrain, a, b, color_for(quality), 10, 0.12, 4.5, pulse);
 }
 
 /// Draw the selected unit's current attack target as a ground-following
@@ -305,7 +325,7 @@ pub fn update_comms_overlay(
     mut pooled: PooledOverlayQuery,
     tactical: Res<super::tactical::TacticalState>,
 ) {
-    let pulse = (time.elapsed_secs() * 4.0).sin() * 0.5 + 0.5;
+    let pulse = pulse(&time);
     let link_range = tactical.link_range;
 
     let mut bar_idx = 0usize;

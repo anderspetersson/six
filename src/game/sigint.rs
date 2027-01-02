@@ -11,6 +11,7 @@
 
 use super::research::{CommsBranch, ResearchState};
 use super::tactical::EnemySnapshot;
+use super::overlay::{draw_arc, pulse};
 use super::terrain::TerrainData;
 use bevy::prelude::*;
 
@@ -108,39 +109,6 @@ pub fn toggle_sigint_view(
     }
 }
 
-fn draw_fan_line(
-    gizmos: &mut Gizmos,
-    terrain: &TerrainData,
-    a: Vec3,
-    b: Vec3,
-    color: Color,
-    pulse: f32,
-) {
-    const SEGMENTS: usize = 8;
-    let arc_height = (a.distance(b) * 0.14).clamp(1.2, 4.0);
-    let mut prev = Vec3::ZERO;
-    let mut mid_pt = Vec3::ZERO;
-    for i in 0..=SEGMENTS {
-        let t = i as f32 / SEGMENTS as f32;
-        let p = a.lerp(b, t);
-        let arc = 4.0 * t * (1.0 - t) * arc_height;
-        let y = p.y.max(terrain.surface_y(p.x, p.z) + 0.55) + arc;
-        let pt = Vec3::new(p.x, y, p.z);
-        if i > 0 {
-            gizmos.line(prev, pt, color);
-        }
-        if i == SEGMENTS / 2 {
-            mid_pt = pt;
-        }
-        prev = pt;
-    }
-    gizmos.sphere(
-        Isometry3d::from_translation(mid_pt),
-        0.35 + 0.1 * pulse,
-        color,
-    );
-}
-
 fn emitter_color(is_jammer: bool) -> Color {
     if is_jammer {
         Color::srgb(0.85, 0.35, 0.95) // jammer emitter: bright purple
@@ -168,18 +136,21 @@ pub fn update_sigint_overlay(
     if sensor_range <= 0.0 {
         return;
     }
-    let pulse = (time.elapsed_secs() * 4.0).sin() * 0.5 + 0.5;
+    let pulse = pulse(&time);
     // Live sensor positions and enemies come from the snapshot,
     // which already excludes `Dead` units.
     for (_, squad_pos) in &tactical.sensor_positions {
         for enemy in &tactical.enemies {
             if squad_pos.distance(enemy.position) <= sensor_range {
-                draw_fan_line(
+                draw_arc(
                     &mut gizmos,
                     &terrain,
                     *squad_pos,
                     enemy.position,
                     emitter_color(enemy.ew),
+                    8,
+                    0.14,
+                    4.0,
                     pulse,
                 );
             }
